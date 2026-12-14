@@ -27,6 +27,7 @@ import {
     type BloodhoundRouteQuery,
     type BloodhoundPoint,
 } from './pacts';
+import { holeSchluessel, type ApiKeyAnmeldung, type SchluesselLaufKontext } from '../schluessel';
 
 /**
  * Arr, the BloodhoundRouteRetriever — verlangt einen Routen-Pakt mit
@@ -34,13 +35,21 @@ import {
  * GeoPoint-basierten Wegpunkten.
  */
 export class BloodhoundRouteRetriever extends Dog<BloodhoundRouteResult> implements ICacheable {
-    private cacheHandler?: ICacheHandler;
+    /** Der Schluessel kommt je Lauf aus dem Kontext (core >= 0.3.6), nie aus der Server-Env. */
+    static readonly anmeldung: readonly ApiKeyAnmeldung[] = [
+        {
+            art: 'apiKey',
+            alias: 'ors',
+            domains: ['api.openrouteservice.org'],
+            wozu: 'Routes and isochrones from OpenRouteService',
+        },
+    ];
 
-    constructor() {
-        super();
-        if (!process.env.ORS_API_KEYS?.trim()) {
-            throw new Error('BloodhoundRouteRetriever: ORS_API_KEYS not set. Get a free key at https://openrouteservice.org/dev/#/signup');
-        }
+    private cacheHandler?: ICacheHandler;
+    private kontext?: SchluesselLaufKontext;
+
+    setLaufKontext(kontext: SchluesselLaufKontext): void {
+        this.kontext = kontext;
     }
 
     setCacheHandler(handler: ICacheHandler): void {
@@ -52,7 +61,7 @@ export class BloodhoundRouteRetriever extends Dog<BloodhoundRouteResult> impleme
     }
 
     get description(): string {
-        return 'Calculates a walking/driving route between two coordinates via OpenRouteService.';
+        return 'Calculates a walking/driving route between two coordinates via OpenRouteService. Requires an OpenRouteService API key (alias ors) under Keys & connections.';
     }
 
     get icon(): string | undefined {
@@ -75,6 +84,7 @@ export class BloodhoundRouteRetriever extends Dog<BloodhoundRouteResult> impleme
     }
 
     protected yieldCollectorFactory = async (season: IHuntingSeason): Promise<BloodhoundRouteResult> => {
+        const schluessel = await holeSchluessel(this.kontext, this.name, BloodhoundRouteRetriever.anmeldung[0]);
         const queryDog = season.exhausted.find((d) => this.matchesParent(BloodhoundRouteQueryPact, d));
         const query = queryDog?.collected as BloodhoundRouteQuery | undefined;
 
@@ -101,7 +111,7 @@ export class BloodhoundRouteRetriever extends Dog<BloodhoundRouteResult> impleme
 
         const fetchRoute = async (): Promise<BloodhoundRouteResult> => {
             const points: GeoPoint[] = [start, ...waypoints, end];
-            const response = await calculateRoute(points, profile);
+            const response = await calculateRoute(points, profile, schluessel);
             const rawCoords = response.features[0].geometry.coordinates;
             const coordinates: GeoPoint[] = rawCoords.map((c) => ({ lat: c[1], lng: c[0] }));
             const travelSteps = processRouteResponse(response);

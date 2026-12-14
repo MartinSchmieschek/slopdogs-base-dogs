@@ -27,6 +27,7 @@ import {
 } from '@martinschmieschek/slopdogs-core';
 import { BloodhoundIsochronePact, BloodhoundProfile, DEFAULT_BLOODHOUND_PROFILE, type BloodhoundIsochroneInput } from './pacts';
 import { calculateIsochrone } from './routeCalculator';
+import { holeSchluessel, type ApiKeyAnmeldung, type SchluesselLaufKontext } from '../schluessel';
 import type { BloodhoundIsochroneResult, IsochroneFeatureResult } from './interfaces/bloodhoundTypes';
 
 /**
@@ -37,15 +38,21 @@ import type { BloodhoundIsochroneResult, IsochroneFeatureResult } from './interf
  * from the OpenRouteService abyss, where corporeal laws be unwritten.
  */
 export class BloodhoundIsochroneRetriever extends Dog<BloodhoundIsochroneResult> implements ICacheable {
-    private cacheHandler?: ICacheHandler;
+    /** Der Schluessel kommt je Lauf aus dem Kontext (core >= 0.3.6), nie aus der Server-Env. */
+    static readonly anmeldung: readonly ApiKeyAnmeldung[] = [
+        {
+            art: 'apiKey',
+            alias: 'ors',
+            domains: ['api.openrouteservice.org'],
+            wozu: 'Routes and isochrones from OpenRouteService',
+        },
+    ];
 
-    constructor() {
-        super();
-        if (!process.env.ORS_API_KEYS?.trim()) {
-            throw new Error(
-                'BloodhoundIsochroneRetriever: ORS_API_KEYS not set. Get a free key at https://openrouteservice.org/dev/#/signup',
-            );
-        }
+    private cacheHandler?: ICacheHandler;
+    private kontext?: SchluesselLaufKontext;
+
+    setLaufKontext(kontext: SchluesselLaufKontext): void {
+        this.kontext = kontext;
     }
 
     setCacheHandler(handler: ICacheHandler): void {
@@ -58,7 +65,7 @@ export class BloodhoundIsochroneRetriever extends Dog<BloodhoundIsochroneResult>
     }
 
     get description(): string {
-        return 'Calculates reachability polygons (isochrones) from a center point via OpenRouteService.';
+        return 'Calculates reachability polygons (isochrones) from a center point via OpenRouteService. Requires an OpenRouteService API key (alias ors) under Keys & connections.';
     }
 
     /** The sigil of our vessel, glimpsed in luminous space of blackened stars */
@@ -91,6 +98,7 @@ export class BloodhoundIsochroneRetriever extends Dog<BloodhoundIsochroneResult>
      * but we mortal crew prefer [lat, lng].
      */
     protected yieldCollectorFactory = async (season: IHuntingSeason): Promise<BloodhoundIsochroneResult> => {
+        const schluessel = await holeSchluessel(this.kontext, this.name, BloodhoundIsochroneRetriever.anmeldung[0]);
         const queryDog = season.exhausted.find((d) => this.matchesParent(BloodhoundIsochronePact, d));
         const input: BloodhoundIsochroneInput = (queryDog?.collected as BloodhoundIsochroneInput | undefined) ?? {
             lat: '',
@@ -115,7 +123,7 @@ export class BloodhoundIsochroneRetriever extends Dog<BloodhoundIsochroneResult>
         });
 
         const fetchIsochrone = async (): Promise<BloodhoundIsochroneResult> => {
-            const response = await calculateIsochrone(lat, lng, profile, range);
+            const response = await calculateIsochrone(lat, lng, profile, range, schluessel);
 
             const features: IsochroneFeatureResult[] = response.features.map((feature) => ({
                 coordinates: feature.geometry.coordinates[0].map((coord) => ({ lat: coord[1], lng: coord[0] })),

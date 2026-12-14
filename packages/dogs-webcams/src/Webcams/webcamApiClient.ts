@@ -5,19 +5,24 @@
  *
  *  Arr, this module speaks the tongue of the Windy Webcams oracle —
  *  a gateway to live camera feeds scattered across the mortal plane.
- *  An API key from the env scrolls grants passage, matey.
+ *  The user's own API key (alias windy) grants passage, matey —
+ *  it arrives as a placeholder that the server swaps in.
  *
  *  Endpoint: https://api.windy.com/webcams/api/v3/webcams
  * =========================================================================
  */
 
 import type { Webcam } from './interfaces/webcamTypes';
+import { SchluesselFehlt, schluesselFehltMeldung, schluesselPlatzhalter, type ApiKeyAnmeldung, type Schluessel } from '../schluessel';
 
 const WINDY_BASE = 'https://api.windy.com/webcams/api/v3/webcams';
 
-function getApiKey(): string {
-    return process.env.WINDY_API_KEY ?? '';
-}
+export const WINDY_ANMELDUNG: ApiKeyAnmeldung = {
+    art: 'apiKey',
+    alias: 'windy',
+    domains: ['api.windy.com'],
+    wozu: 'Live webcams near a location from the Windy Webcams API',
+};
 
 /** Parse a single Windy webcam record into our typed form */
 function parseWebcam(raw: any): Webcam {
@@ -46,7 +51,16 @@ function parseWebcam(raw: any): Webcam {
 /**
  * Fetch webcams near given GPS coordinates from Windy API v3.
  */
-export async function fetchNearbyWebcams(lat: number, lng: number, radiusKm: number = 50, limit: number = 10): Promise<Webcam[]> {
+export async function fetchNearbyWebcams(
+    lat: number,
+    lng: number,
+    radiusKm: number = 50,
+    limit: number = 10,
+    schluessel?: Schluessel,
+): Promise<Webcam[]> {
+    if (!schluessel) {
+        throw new SchluesselFehlt('schluessel_fehlt', WINDY_ANMELDUNG.alias, schluesselFehltMeldung('WebcamRetriever', WINDY_ANMELDUNG));
+    }
     const params = [`lat=${lat}`, `lng=${lng}`, `radius=${radiusKm}`, `limit=${limit}`, `include=images,location,player,categories`].join(
         '&',
     );
@@ -58,11 +72,11 @@ export async function fetchNearbyWebcams(lat: number, lng: number, radiusKm: num
 
     let res: Response;
     try {
-        res = await fetch(url, {
+        res = await schluessel.fetch(url, {
             headers: {
                 Accept: 'application/json',
                 'User-Agent': 'SlopDogs/0.2 (+https://github.com/MartinSchmieschek/SlopDogs)',
-                'x-windy-api-key': getApiKey(),
+                'x-windy-api-key': schluesselPlatzhalter(WINDY_ANMELDUNG.alias),
             },
             signal: controller.signal,
         });
