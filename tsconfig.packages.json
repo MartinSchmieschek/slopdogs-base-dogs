@@ -180,6 +180,9 @@
     },
     {
       "path": "./packages/dogs-rain-radar/tsconfig.monorepo.json"
+    },
+    {
+      "path": "./packages/dogs-drive/tsconfig.monorepo.json"
     }
   ]
 }
