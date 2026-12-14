@@ -1,6 +1,6 @@
 {
   "name": "@martinschmieschek/slopdogs-dogs-demo",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Demo- und Spielzeug-Base-Dogs (Rezepte, Flags, FoodPorn)",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -40,7 +40,7 @@
     "prepare": "node -e \"let p=require('path'),d=process.cwd();while(d!==(d=p.dirname(d)))try{if(require(p.join(d,'package.json')).workspaces)process.exit(0)}catch{}process.exit(1)\" || npm run build"
   },
   "peerDependencies": {
-    "@martinschmieschek/slopdogs-core": "^0.3.0"
+    "@martinschmieschek/slopdogs-core": "^0.3.6"
   },
   "devDependencies": {
     "@martinschmieschek/slopdogs-core": "git+https://github.com/MartinSchmieschek/slopdogs-core.git#v0.3.0",

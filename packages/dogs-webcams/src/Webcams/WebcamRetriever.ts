@@ -17,6 +17,7 @@ import { Dog, IHuntingDog, IHuntingSeason, type ICacheHandler, type ICacheable, 
 import { fetchNearbyWebcams } from './webcamApiClient';
 import type { WebcamResult } from './interfaces/webcamTypes';
 import { WebcamQueryPact, type WebcamQuery } from './pacts';
+import { holeSchluessel, type ApiKeyAnmeldung, type SchluesselLaufKontext } from '../schluessel';
 
 /**
  * Arr, the WebcamRetriever — a spectral hound that sniffs out
@@ -25,13 +26,21 @@ import { WebcamQueryPact, type WebcamQuery } from './pacts';
  * all plunder dredged from the Windy abyss.
  */
 export class WebcamRetriever extends Dog<WebcamResult> implements ICacheable {
-    private cacheHandler?: ICacheHandler;
+    /** Der Schluessel kommt je Lauf aus dem Kontext (core >= 0.3.6), nie aus der Server-Env. */
+    static readonly anmeldung: readonly ApiKeyAnmeldung[] = [
+        {
+            art: 'apiKey',
+            alias: 'windy',
+            domains: ['api.windy.com'],
+            wozu: 'Live webcams near a location from the Windy Webcams API',
+        },
+    ];
 
-    constructor() {
-        super();
-        if (!process.env.WINDY_API_KEY?.trim()) {
-            throw new Error('WebcamRetriever: WINDY_API_KEY not set. Get one at https://api.windy.com/keys');
-        }
+    private cacheHandler?: ICacheHandler;
+    private kontext?: SchluesselLaufKontext;
+
+    setLaufKontext(kontext: SchluesselLaufKontext): void {
+        this.kontext = kontext;
     }
 
     setCacheHandler(handler: ICacheHandler): void {
@@ -43,7 +52,7 @@ export class WebcamRetriever extends Dog<WebcamResult> implements ICacheable {
     }
 
     get description(): string {
-        return 'Fetches live webcams near given GPS coordinates from Windy. Requires API key: WINDY_API_KEY (free at api.windy.com).';
+        return 'Fetches live webcams near given GPS coordinates from Windy. Requires a Windy Webcams API key (alias windy) under Keys & connections.';
     }
 
     get icon(): string | undefined {
@@ -59,6 +68,7 @@ export class WebcamRetriever extends Dog<WebcamResult> implements ICacheable {
     }
 
     protected yieldCollectorFactory = async (season: IHuntingSeason): Promise<WebcamResult> => {
+        const schluessel = await holeSchluessel(this.kontext, this.name, WebcamRetriever.anmeldung[0]);
         const queryDog = season.exhausted.find((d) => this.matchesParent(WebcamQueryPact, d));
         const query = (queryDog?.collected as WebcamQuery | undefined) ?? ({} as WebcamQuery);
 
@@ -72,12 +82,13 @@ export class WebcamRetriever extends Dog<WebcamResult> implements ICacheable {
         }
 
         const key = geoBucketKey('webcams', lat, lng, radiusKm * 1000, {
-            extras: { limit },
+            // Windy liefert je Tarifstufe andere Bilder: die Antwort haengt am Schluessel (nur der Fingerabdruck, nie der Wert).
+            extras: { limit, schluessel: schluessel.fingerabdruck },
         });
 
         if (this.cacheHandler) {
             return this.cacheHandler.getOrFetch(key, 10 * 60_000, async () => {
-                const webcams = await fetchNearbyWebcams(lat, lng, radiusKm, limit);
+                const webcams = await fetchNearbyWebcams(lat, lng, radiusKm, limit, schluessel);
                 return {
                     webcams,
                     totalFound: webcams.length,
@@ -87,7 +98,7 @@ export class WebcamRetriever extends Dog<WebcamResult> implements ICacheable {
             });
         }
 
-        const webcams = await fetchNearbyWebcams(lat, lng, radiusKm, limit);
+        const webcams = await fetchNearbyWebcams(lat, lng, radiusKm, limit, schluessel);
         return {
             webcams,
             totalFound: webcams.length,

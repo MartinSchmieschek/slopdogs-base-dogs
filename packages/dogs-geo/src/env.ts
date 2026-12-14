@@ -7,14 +7,6 @@ import type { DogEnvVar } from '@martinschmieschek/slopdogs-core';
 
 export const envVars: readonly DogEnvVar[] = [
     {
-        name: 'ORS_API_KEYS',
-        section: 'integrations',
-        since: 'vor P1',
-        purpose: 'OpenRouteService-Keys, kommagetrennt',
-        defaultValue: '—',
-        consequence: 'Bloodhound-Route/-Isochrone stehen nicht auf',
-    },
-    {
         name: 'OVERPASS_URL',
         section: 'integrations',
         since: 'vor P1',

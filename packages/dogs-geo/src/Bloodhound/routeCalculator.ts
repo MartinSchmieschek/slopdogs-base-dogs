@@ -7,14 +7,48 @@
 import type { OpenRouteServiceResponse, IsochroneResponse } from './interfaces/openRouteServiceResponse';
 import type { TravelStepJson } from './interfaces/bloodhoundTypes';
 import type { GeoPoint } from '@martinschmieschek/slopdogs-geo-pact';
+import { BloodhoundProfile } from './pacts';
+import { SchluesselFehlt, schluesselFehltMeldung, schluesselPlatzhalter, type ApiKeyAnmeldung, type Schluessel } from '../schluessel';
 
-const apiKeys: string[] = process.env.ORS_API_KEYS?.split(',') || [];
-let currentApiKeyIndex = 0;
+export const ORS_ANMELDUNG: ApiKeyAnmeldung = {
+    art: 'apiKey',
+    alias: 'ors',
+    domains: ['api.openrouteservice.org'],
+    wozu: 'Routes and isochrones from OpenRouteService',
+};
 
-function getApiKey(): string {
-    const apiKey = apiKeys[currentApiKeyIndex];
-    currentApiKeyIndex = (currentApiKeyIndex + 1) % apiKeys.length;
-    return apiKey;
+function brauche(schluessel: Schluessel | undefined, dog: string): Schluessel {
+    if (!schluessel) throw new SchluesselFehlt('schluessel_fehlt', ORS_ANMELDUNG.alias, schluesselFehltMeldung(dog, ORS_ANMELDUNG));
+    return schluessel;
+}
+
+async function orsPost<T>(url: string, body: unknown, schluessel: Schluessel): Promise<T> {
+    const response = await schluessel.fetch(url, {
+        method: 'POST',
+        headers: {
+            Authorization: schluesselPlatzhalter(ORS_ANMELDUNG.alias),
+            'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(body),
+    });
+    if (!response.ok) {
+        const text = await response.text().catch(() => '');
+        throw new Error(`OpenRouteService failed: ${response.status} ${text.slice(0, 200)}`);
+    }
+    return (await response.json()) as T;
+}
+
+const ORS_PROFILE: ReadonlySet<string> = new Set([...Object.values(BloodhoundProfile), 'driving-hgv']);
+
+/**
+ * Das Profil steht im Pfad der ORS-URL und kommt aus der Query des Laufs — nur bekannte Profile, kodiert. Sonst koennte
+ * eine Query den Pfad wechseln (`../../geocode/...`) und den Schluessel an einen anderen ORS-Endpunkt tragen.
+ */
+export function orsProfil(profile: string): string {
+    if (!ORS_PROFILE.has(profile)) {
+        throw new Error(`unbekanntes_profil: "${String(profile).slice(0, 40)}" — erlaubt: ${[...ORS_PROFILE].join(', ')}`);
+    }
+    return encodeURIComponent(profile);
 }
 
 /**
@@ -22,37 +56,16 @@ function getApiKey(): string {
  * werden als ORS-coordinates uebergeben (lng/lat im Body — die ORS-Konvention,
  * intern aber immer als GeoPoint mit lat/lng modelliert).
  */
-export async function calculateRoute(points: GeoPoint[], profile: string, retry?: boolean): Promise<OpenRouteServiceResponse> {
+export async function calculateRoute(points: GeoPoint[], profile: string, schluessel?: Schluessel): Promise<OpenRouteServiceResponse> {
     if (points.length < 2) {
         throw new Error('calculateRoute: needs at least start + end (>= 2 points)');
     }
-    const apiKey = getApiKey();
-
-    const body = {
-        coordinates: points.map((p) => [p.lng, p.lat]),
-    };
-
-    try {
-        const response = await fetch(`https://api.openrouteservice.org/v2/directions/${profile}/geojson`, {
-            method: 'POST',
-            headers: {
-                Authorization: apiKey,
-                'Content-Type': 'application/json',
-            },
-            body: JSON.stringify(body),
-        });
-        if (!response.ok) {
-            throw new Error(`HTTP error! status: ${response.status}`);
-        }
-        return (await response.json()) as OpenRouteServiceResponse;
-    } catch (error) {
-        if (!retry) {
-            console.log('Too many requests for Route, using different API key.');
-            currentApiKeyIndex = (currentApiKeyIndex + 1) % apiKeys.length;
-            return calculateRoute(points, profile, true);
-        }
-        throw error;
-    }
+    const key = brauche(schluessel, 'BloodhoundRouteRetriever');
+    return orsPost<OpenRouteServiceResponse>(
+        `https://api.openrouteservice.org/v2/directions/${orsProfil(profile)}/geojson`,
+        { coordinates: points.map((p) => [p.lng, p.lat]) },
+        key,
+    );
 }
 
 /**
@@ -63,33 +76,14 @@ export async function calculateIsochrone(
     lng: number,
     profile: string,
     range: number,
-    retry?: boolean,
+    schluessel?: Schluessel,
 ): Promise<IsochroneResponse> {
-    const apiKey = getApiKey();
-
-    try {
-        const response = await fetch(`https://api.openrouteservice.org/v2/isochrones/${profile}`, {
-            method: 'POST',
-            headers: {
-                Authorization: apiKey,
-                'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-                locations: [[lng, lat]],
-                range: [range],
-            }),
-        });
-        if (!response.ok) {
-            throw new Error(`HTTP error! status: ${response.status}`);
-        }
-        return (await response.json()) as IsochroneResponse;
-    } catch (error) {
-        if (!retry) {
-            console.log('Too many requests for Isochrone, using different API key.');
-            return calculateIsochrone(lat, lng, profile, range, true);
-        }
-        throw error;
-    }
+    const key = brauche(schluessel, 'BloodhoundIsochroneRetriever');
+    return orsPost<IsochroneResponse>(
+        `https://api.openrouteservice.org/v2/isochrones/${orsProfil(profile)}`,
+        { locations: [[lng, lat]], range: [range] },
+        key,
+    );
 }
 
 /**

@@ -1,6 +1,6 @@
 {
   "name": "@martinschmieschek/slopdogs-dogs-geo",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Geodaten: Bloodhound (ORS) und OpenStreetMap/Overpass",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -44,7 +44,7 @@
     "polygon-clipping": "^0.15.7"
   },
   "peerDependencies": {
-    "@martinschmieschek/slopdogs-core": "^0.3.0",
+    "@martinschmieschek/slopdogs-core": "^0.3.6",
     "@martinschmieschek/slopdogs-geo-pact": "^0.3.0"
   },
   "devDependencies": {

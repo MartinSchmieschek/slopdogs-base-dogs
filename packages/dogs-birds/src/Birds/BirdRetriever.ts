@@ -17,6 +17,7 @@ import { Dog, IHuntingDog, IHuntingSeason, type ICacheHandler, type ICacheable, 
 import { getBirds } from './birdApiClient';
 import type { BirdResult } from './interfaces/birdTypes';
 import { BirdQueryPact, type BirdQuery } from './pacts';
+import { holeSchluessel, type ApiKeyAnmeldung, type SchluesselLaufKontext } from '../schluessel';
 
 /**
  * Arr, the BirdRetriever — a spectral hound that sniffs out
@@ -25,13 +26,16 @@ import { BirdQueryPact, type BirdQuery } from './pacts';
  * all plunder dredged from the eBird abyss.
  */
 export class BirdRetriever extends Dog<BirdResult> implements ICacheable {
-    private cacheHandler?: ICacheHandler;
+    /** Der Schluessel kommt je Lauf aus dem Kontext (core >= 0.3.6), nie aus der Server-Env. */
+    static readonly anmeldung: readonly ApiKeyAnmeldung[] = [
+        { art: 'apiKey', alias: 'ebird', domains: ['api.ebird.org'], wozu: 'Recent bird observations from eBird' },
+    ];
 
-    constructor() {
-        super();
-        if (!process.env.EBIRD_API_KEY?.trim()) {
-            throw new Error('BirdRetriever: EBIRD_API_KEY not set. Get a free key at https://ebird.org/api/keygen');
-        }
+    private cacheHandler?: ICacheHandler;
+    private kontext?: SchluesselLaufKontext;
+
+    setLaufKontext(kontext: SchluesselLaufKontext): void {
+        this.kontext = kontext;
     }
 
     setCacheHandler(handler: ICacheHandler): void {
@@ -43,7 +47,7 @@ export class BirdRetriever extends Dog<BirdResult> implements ICacheable {
     }
 
     get description(): string {
-        return 'Fetches recent bird observations from eBird for given GPS coordinates. Requires API key: EBIRD_API_KEY (free at ebird.org/api/keygen).';
+        return 'Fetches recent bird observations from eBird for given GPS coordinates. Requires an eBird API key (alias ebird) under Keys & connections.';
     }
 
     get icon(): string | undefined {
@@ -59,6 +63,7 @@ export class BirdRetriever extends Dog<BirdResult> implements ICacheable {
     }
 
     protected yieldCollectorFactory = async (season: IHuntingSeason): Promise<BirdResult> => {
+        const schluessel = await holeSchluessel(this.kontext, this.name, BirdRetriever.anmeldung[0]);
         const queryDog = season.exhausted.find((d) => this.matchesParent(BirdQueryPact, d));
         const query = (queryDog?.collected as BirdQuery | undefined) ?? ({} as BirdQuery);
 
@@ -76,8 +81,8 @@ export class BirdRetriever extends Dog<BirdResult> implements ICacheable {
         });
 
         if (this.cacheHandler) {
-            return this.cacheHandler.getOrFetch(key, 15 * 60_000, () => getBirds(lat, lng, radiusKm, back));
+            return this.cacheHandler.getOrFetch(key, 15 * 60_000, () => getBirds(lat, lng, radiusKm, back, schluessel));
         }
-        return getBirds(lat, lng, radiusKm, back);
+        return getBirds(lat, lng, radiusKm, back, schluessel);
     };
 }
