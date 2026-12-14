@@ -12,6 +12,7 @@
 export * from './Drive/driveTypes';
 export * from './Drive/laufKontext';
 export * from './Drive/DriveClient';
+export * from './Drive/dateiDienst';
 export * from './Drive/DriveDateienRetriever';
 export * from './Drive/pacts';
 export * from './Drive/driveQuery';

@@ -382,3 +382,282 @@ test('Liste ueber den Marker: Dateien aus zwei Ordnern (Wettlauf beim ersten Upl
     const namen = (await client.liste()).dateien.map((d) => d.name).sort();
     assert.deepEqual(namen, ['eins.txt', 'zwei.txt']);
 });
+
+// ------------------------------------------------------------------ 0.2.0: Freigabe in Drive, Download ohne Verbindung
+
+const OEFFENTLICH_HOST = 'https://drive.usercontent.google.com';
+
+function antwort(status: number, body: string | Uint8Array | null, headers: Record<string, string>): Response {
+    return new Response(body, { status, headers });
+}
+
+test('oeffentlichMachen: anyone/reader, nicht auffindbar, idempotent; Entziehen loescht, auch zweimal', async () => {
+    const drive = new FakeDrive();
+    const client = new DriveClient(drive.fetch);
+    const d = await client.ladeHoch({ name: 'ton.mp3', mimeType: 'audio/mpeg' }, bytes(500));
+    await client.oeffentlichMachen(d.id);
+    assert.deepEqual(drive.permissions.get(d.id), [{ id: 'anyoneWithLink', type: 'anyone', role: 'reader', allowFileDiscovery: false }]);
+    const posts = () => drive.calls.filter((c) => c.method === 'POST' && c.url.includes('/permissions')).length;
+    assert.equal(posts(), 1);
+    await client.oeffentlichMachen(d.id);
+    assert.equal(posts(), 1, 'zweites Freigeben legt keine zweite Berechtigung an');
+    assert.equal(drive.permissions.get(d.id)!.length, 1);
+
+    await client.oeffentlichEntziehen(d.id);
+    assert.equal(drive.istOeffentlich(d.id), false);
+    await client.oeffentlichEntziehen(d.id); // nichts mehr da: kein Fehler
+    // Eine Berechtigung, die zwischen Liste und Loeschen verschwindet (404), gilt als erledigt.
+    drive.permissions.set(d.id, [{ id: 'anyoneWithLink', type: 'anyone', role: 'reader' }]);
+    drive.stoerung = (u, method) =>
+        method === 'DELETE' && u.pathname.endsWith('/permissions/anyoneWithLink')
+            ? new Response(JSON.stringify({ error: { code: 404 } }), { status: 404 })
+            : null;
+    await client.oeffentlichEntziehen(d.id);
+    drive.stoerung = null;
+});
+
+test('oeffentlichMachen: nur Dateien von SlopDogs (Marker), ungueltige ID ohne Aufruf; Rechte-Fehler klar', async () => {
+    const drive = new FakeDrive();
+    const client = new DriveClient(drive.fetch);
+    const fremd = drive.addFile({ name: 'fremd.png', appProperties: {} });
+    await assert.rejects(client.oeffentlichMachen(fremd.id), (e: DriveFehler) => e.code === 'nicht_gefunden');
+    assert.equal(drive.istOeffentlich(fremd.id), false);
+    const vorher = drive.calls.length;
+    for (const id of ['../x', 'abc/def0000000', 'a']) {
+        await assert.rejects(client.oeffentlichMachen(id), (e: DriveFehler) => e.code === 'ungueltig');
+        await assert.rejects(client.oeffentlichEntziehen(id), (e: DriveFehler) => e.code === 'ungueltig');
+    }
+    assert.equal(drive.calls.length, vorher);
+    const d = await client.ladeHoch({ name: 'a.png', mimeType: 'image/png' }, bytes(10));
+    drive.stoerung = (u, method) =>
+        method === 'POST' && u.pathname.endsWith('/permissions')
+            ? new Response(JSON.stringify({ error: { code: 403, errors: [{ reason: 'cannotShareTeamDriveWithNonGoogleAccounts' }] } }), {
+                  status: 403,
+              })
+            : null;
+    await assert.rejects(client.oeffentlichMachen(d.id), (e: DriveFehler) => e.code === 'keine_rechte' && e.status === 403);
+    assert.equal(drive.istOeffentlich(d.id), false);
+});
+
+test('ladeOeffentlich: ganz (200) und Bereich (206), nur der eine Host, ohne Umleitung, ohne Zugang', async () => {
+    const drive = new FakeDrive();
+    const client = new DriveClient(drive.fetch);
+    const data = bytes(2000);
+    const d = await client.ladeHoch({ name: 'ton.mp3', mimeType: 'audio/mpeg' }, data);
+    await client.oeffentlichMachen(d.id);
+    const ganz = await DriveClient.ladeOeffentlich(d.id, drive.oeffentlichFetch, { erwarteteGroesse: 2000, erwarteterTyp: 'audio/mpeg' });
+    assert.equal(ganz.status, 200);
+    assert.deepEqual(new Uint8Array(await ganz.arrayBuffer()), data);
+    const teil = await DriveClient.ladeOeffentlich(d.id, drive.oeffentlichFetch, { range: 'bytes=100-199', erwarteteGroesse: 2000 });
+    assert.equal(teil.status, 206);
+    assert.deepEqual(new Uint8Array(await teil.arrayBuffer()), data.subarray(100, 200));
+    const ende = await DriveClient.ladeOeffentlich(d.id, drive.oeffentlichFetch, { range: 'bytes=-10', erwarteteGroesse: 2000 });
+    assert.equal(ende.status, 206);
+    assert.deepEqual(new Uint8Array(await ende.arrayBuffer()), data.subarray(1990));
+
+    const aufruf = drive.oeffentlichCalls[0];
+    const url = new URL(aufruf.url);
+    assert.equal(url.origin, OEFFENTLICH_HOST);
+    assert.equal(url.pathname, '/download');
+    assert.deepEqual([...url.searchParams.keys()].sort(), ['export', 'id']);
+    assert.equal(aufruf.init.redirect, 'manual');
+    assert.equal(aufruf.init.credentials, 'omit');
+    const koepfe = new Headers(aufruf.init.headers);
+    assert.equal(koepfe.get('authorization'), null);
+    assert.equal(koepfe.get('cookie'), null);
+    assert.equal(koepfe.get('accept-encoding'), 'identity', 'ungepackt verlangt');
+    assert.equal(drive.calls.filter((c) => c.url.includes('alt=media')).length, 0, 'kein Abruf ueber die Verbindung');
+
+    await assert.rejects(
+        DriveClient.ladeOeffentlich(d.id, drive.oeffentlichFetch, { range: 'bytes=5000-', erwarteteGroesse: 2000 }),
+        (e: DriveFehler) => e.code === 'bereich_ungueltig' && e.status === 416,
+    );
+    await assert.rejects(
+        DriveClient.ladeOeffentlich(d.id, drive.oeffentlichFetch, { range: 'bytes=0-1,4-5' }),
+        (e: DriveFehler) => e.code === 'bereich_ungueltig',
+    );
+    const vorher = drive.oeffentlichCalls.length;
+    for (const id of ['../x', 'abc&id=000000000', 'a b c d e f g h']) {
+        await assert.rejects(DriveClient.ladeOeffentlich(id, drive.oeffentlichFetch), (e: DriveFehler) => e.code === 'ungueltig');
+    }
+    assert.equal(drive.oeffentlichCalls.length, vorher, 'keine Anfrage mit ungueltiger ID');
+});
+
+test('ladeOeffentlich: nicht (mehr) freigegeben → nicht_oeffentlich, ohne die Drive-ID in der Meldung', async () => {
+    const drive = new FakeDrive();
+    const client = new DriveClient(drive.fetch);
+    const d = await client.ladeHoch({ name: 'privat.png', mimeType: 'image/png' }, bytes(50));
+    await assert.rejects(
+        DriveClient.ladeOeffentlich(d.id, drive.oeffentlichFetch, { erwarteteGroesse: 50 }),
+        (e: DriveFehler) => e.code === 'nicht_oeffentlich' && e.status === 404 && !e.message.includes(d.id),
+    );
+    await client.oeffentlichMachen(d.id);
+    await DriveClient.ladeOeffentlich(d.id, drive.oeffentlichFetch, { erwarteteGroesse: 50 }).then((r) => r.arrayBuffer());
+    await client.oeffentlichEntziehen(d.id);
+    await assert.rejects(DriveClient.ladeOeffentlich(d.id, drive.oeffentlichFetch), (e: DriveFehler) => e.code === 'nicht_oeffentlich');
+});
+
+test('ladeOeffentlich: HTML-Seite, Umleitung, falsche Laenge, falscher Bereich werden nie als Datei geliefert', async () => {
+    const drive = new FakeDrive();
+    const client = new DriveClient(drive.fetch);
+    const d = await client.ladeHoch({ name: 'bild.png', mimeType: 'image/png' }, bytes(300));
+    await client.oeffentlichMachen(d.id);
+    const opt = { erwarteteGroesse: 300, erwarteterTyp: 'image/png' };
+    let abgebrochen = 0;
+    const mitAbbruch = (res: Response): Response => {
+        const body = new ReadableStream<Uint8Array>({
+            start(c) {
+                c.enqueue(new TextEncoder().encode('<html>Google Drive - Quota exceeded</html>'));
+            },
+            cancel() {
+                abgebrochen++;
+            },
+        });
+        return new Response(body, { status: res.status, headers: res.headers });
+    };
+    const html = { 'content-type': 'text/html; charset=utf-8' };
+    const faelle: [string, Response, Partial<typeof opt> & { range?: string }][] = [
+        ['Quota-Seite als 200 HTML ohne attachment', mitAbbruch(antwort(200, null, html)), opt],
+        [
+            'Virus-Scan-Seite: HTML mit attachment, aber PNG erwartet',
+            antwort(200, '<html>scan</html>', { ...html, 'content-disposition': 'attachment' }),
+            opt,
+        ],
+        ['XHTML', antwort(200, '<html/>', { 'content-type': 'application/xhtml+xml', 'content-disposition': 'attachment' }), opt],
+        ['Binaer ohne attachment', antwort(200, bytes(300), { 'content-type': 'image/png', 'content-length': '300' }), opt],
+        [
+            'Laenge passt nicht',
+            antwort(200, bytes(299), { 'content-type': 'image/png', 'content-disposition': 'attachment', 'content-length': '299' }),
+            opt,
+        ],
+        ['Laenge fehlt', antwort(200, bytes(300), { 'content-type': 'image/png', 'content-disposition': 'attachment' }), opt],
+        [
+            '206 ohne Range-Anfrage',
+            antwort(206, bytes(10), { 'content-type': 'image/png', 'content-disposition': 'attachment', 'content-range': 'bytes 0-9/300' }),
+            opt,
+        ],
+        [
+            '206 anderer Start',
+            antwort(206, bytes(10), {
+                'content-type': 'image/png',
+                'content-disposition': 'attachment',
+                'content-range': 'bytes 0-9/300',
+                'content-length': '10',
+            }),
+            { ...opt, range: 'bytes=10-19' },
+        ],
+        [
+            '206 andere Gesamtgroesse',
+            antwort(206, bytes(10), {
+                'content-type': 'image/png',
+                'content-disposition': 'attachment',
+                'content-range': 'bytes 10-19/999',
+                'content-length': '10',
+            }),
+            { ...opt, range: 'bytes=10-19' },
+        ],
+    ];
+    for (const [name, res, o] of faelle) {
+        drive.oeffentlichStoerung = () => res;
+        await assert.rejects(
+            DriveClient.ladeOeffentlich(d.id, drive.oeffentlichFetch, o),
+            (e: DriveFehler) => e.code === 'keine_datei' && !e.message.includes(d.id),
+            name,
+        );
+    }
+    assert.equal(abgebrochen, 1, 'der Body einer abgelehnten Antwort wird abgebrochen');
+
+    for (const [status, code] of [
+        [302, 'nicht_oeffentlich'],
+        [303, 'nicht_oeffentlich'],
+        [403, 'nicht_oeffentlich'],
+        [429, 'drive_ausgelastet'],
+        [500, 'drive_fehler'],
+    ] as const) {
+        drive.oeffentlichStoerung = () => antwort(status, '<html/>', { ...html, location: 'https://accounts.google.com/x' });
+        await assert.rejects(
+            DriveClient.ladeOeffentlich(d.id, drive.oeffentlichFetch, opt),
+            (e: DriveFehler) => e.code === code,
+            String(status),
+        );
+    }
+
+    // Eine echte HTML-Datei (erwartet text/html) darf HTML sein — mit attachment und passender Laenge.
+    const seite = new TextEncoder().encode('<p>hallo</p>');
+    drive.oeffentlichStoerung = () =>
+        antwort(200, seite, {
+            'content-type': 'text/html',
+            'content-disposition': 'attachment; filename="a.html"',
+            'content-length': String(seite.byteLength),
+        });
+    const ok = await DriveClient.ladeOeffentlich(d.id, drive.oeffentlichFetch, {
+        erwarteteGroesse: seite.byteLength,
+        erwarteterTyp: 'text/html',
+    });
+    assert.equal(await ok.text(), '<p>hallo</p>');
+    drive.oeffentlichStoerung = null;
+});
+
+test('ladeOeffentlich: Frist bis zu den Kopfzeilen; Abbruch des Aufrufers', async () => {
+    const haengt = (_url: string, init: RequestInit = {}) =>
+        new Promise<Response>((_resolve, reject) => init.signal?.addEventListener('abort', () => reject(new Error('aborted'))));
+    const id = 'abcdefghijklmnop';
+    await assert.rejects(
+        DriveClient.ladeOeffentlich(id, haengt, { kopfFristMs: 20 }),
+        (e: DriveFehler) => e.code === 'oeffentlich_nicht_erreichbar',
+    );
+    const ac = new AbortController();
+    const laeuft = DriveClient.ladeOeffentlich(id, haengt, { signal: ac.signal, kopfFristMs: 60_000 });
+    ac.abort();
+    await assert.rejects(laeuft, (e: DriveFehler) => e.code === 'oeffentlich_nicht_erreichbar');
+    assert.equal(DriveClient.OEFFENTLICH_DOWNLOAD, `${OEFFENTLICH_HOST}/download`);
+});
+
+test('ladeOeffentlich: gepackte Antwort und ein laengerer Bereich als verlangt werden abgelehnt', async () => {
+    const drive = new FakeDrive();
+    const client = new DriveClient(drive.fetch);
+    const d = await client.ladeHoch({ name: 'a.txt', mimeType: 'text/plain' }, bytes(400));
+    await client.oeffentlichMachen(d.id);
+    const datei = { 'content-type': 'text/plain', 'content-disposition': 'attachment' };
+    drive.oeffentlichStoerung = () => antwort(200, bytes(400), { ...datei, 'content-encoding': 'gzip', 'content-length': '400' });
+    await assert.rejects(
+        DriveClient.ladeOeffentlich(d.id, drive.oeffentlichFetch, { erwarteteGroesse: 400 }),
+        (e: DriveFehler) => e.code === 'keine_datei',
+    );
+    drive.oeffentlichStoerung = () => antwort(206, bytes(20), { ...datei, 'content-range': 'bytes 10-29/400', 'content-length': '20' });
+    await assert.rejects(
+        DriveClient.ladeOeffentlich(d.id, drive.oeffentlichFetch, { range: 'bytes=10-19', erwarteteGroesse: 400 }),
+        (e: DriveFehler) => e.code === 'keine_datei',
+    );
+    drive.oeffentlichStoerung = null;
+    const ok = await DriveClient.ladeOeffentlich(d.id, drive.oeffentlichFetch, { range: 'bytes=10-', erwarteteGroesse: 400 });
+    assert.equal(ok.status, 206);
+    assert.equal(ok.headers.get('content-range'), 'bytes 10-399/400');
+});
+
+test('dateiDienst: der Server findet Client, Fehlerklasse und Grenze an der Dog-Klasse', () => {
+    const dienst = DriveDateienRetriever.dateiDienst;
+    assert.equal(dienst.version, 1);
+    assert.equal(dienst.DriveClient, DriveClient);
+    assert.equal(dienst.DriveFehler, DriveFehler);
+    assert.equal(dienst.maxBytes, DRIVE_MAX_BYTES);
+    assert.ok(Object.isFrozen(dienst));
+});
+
+test('Papierkorb: oeffentlich weiter erreichbar (wie Google), metadaten nicht_gefunden, oeffentlichEntziehen wirkt', async () => {
+    const drive = new FakeDrive();
+    const client = new DriveClient(drive.fetch);
+    const d = await client.ladeHoch({ name: 'p.txt', mimeType: 'text/plain' }, bytes(40));
+    await client.oeffentlichMachen(d.id);
+    drive.files.get(d.id)!.trashed = true;
+    const res = await DriveClient.ladeOeffentlich(d.id, drive.oeffentlichFetch, { erwarteteGroesse: 40 });
+    assert.equal(res.status, 200, 'Google liefert Dateien im Papierkorb ueber den Link weiter');
+    await res.body?.cancel();
+    await assert.rejects(client.metadaten(d.id), (e: DriveFehler) => e.code === 'nicht_gefunden');
+    await client.oeffentlichEntziehen(d.id);
+    assert.equal(drive.istOeffentlich(d.id), false);
+    await assert.rejects(
+        DriveClient.ladeOeffentlich(d.id, drive.oeffentlichFetch, { erwarteteGroesse: 40 }),
+        (e: DriveFehler) => e.code === 'nicht_oeffentlich',
+    );
+});
