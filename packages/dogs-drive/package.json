@@ -1,6 +1,6 @@
 {
   "name": "@martinschmieschek/slopdogs-dogs-drive",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Dateien im eigenen Google Drive (Ordner „SlopDogs“, Recht drive.file): Drive-Client ohne Token und ein Base-Dog, der im Kennel-Lauf nur liest",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

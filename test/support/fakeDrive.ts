@@ -1,7 +1,9 @@
 /**
  * Eine Attrappe von Google Drive v3 fuer die Tests von dogs-drive: Ordner, Dateien mit appProperties, Liste mit q,
- * Inhalt mit Range, multipart und resumable Upload (308, Range, Abbruch per DELETE), Papierkorb. Spricht nur
- * https://www.googleapis.com — alles andere ist ein Testfehler. Kein Netz.
+ * Inhalt mit Range, multipart und resumable Upload (308, Range, Abbruch per DELETE), Papierkorb, Berechtigungen
+ * (`/permissions`). `fetch` spricht nur https://www.googleapis.com — alles andere ist ein Testfehler. Dazu
+ * `oeffentlichFetch`: der Download ohne Anmeldung auf https://drive.usercontent.google.com, so wie am 14.12. gemessen
+ * (200 mit attachment, Range → 206, 416, sonst 404 als HTML). Kein Netz.
  */
 
 import { createHash } from 'node:crypto';
@@ -19,6 +21,13 @@ export interface FakeFile {
     modifiedTime: string;
 }
 
+export interface FakePermission {
+    id: string;
+    type: string;
+    role: string;
+    allowFileDiscovery?: boolean;
+}
+
 interface Session {
     meta: Record<string, unknown>;
     replaceId: string | null;
@@ -30,6 +39,10 @@ export class FakeDrive {
     readonly files = new Map<string, FakeFile>();
     readonly calls: { method: string; url: string; headers: Record<string, string> }[] = [];
     readonly sessions = new Map<string, Session>();
+    readonly permissions = new Map<string, FakePermission[]>();
+    readonly oeffentlichCalls: { url: string; init: RequestInit }[] = [];
+    /** Eine gezielte Stoerung des oeffentlichen Downloads (HTML-Seite, Umleitung …): ersetzt die normale Antwort. */
+    oeffentlichStoerung: ((id: string) => Response | null) | null = null;
     /** Statt einer Antwort: dieser Status fuer jeden Aufruf (z. B. 401). */
     failWith: number | null = null;
     /** Bei einem PUT eines Stuecks nur so viele Bytes bestaetigen (Nachsenden testen). */
@@ -38,6 +51,9 @@ export class FakeDrive {
     stoerung: ((u: URL, method: string) => Response | null) | null = null;
     private next = 1;
     private clock = Date.parse('2026-12-14T10:00:00Z');
+
+    /** `idPraefix`: mehrere Attrappen nebeneinander (je Konto eine) vergeben verschiedene IDs. */
+    constructor(private readonly idPraefix = 'fakeid') {}
 
     readonly fetch = async (url: string, init: RequestInit = {}): Promise<Response> => {
         const method = (init.method ?? 'GET').toUpperCase();
@@ -52,6 +68,8 @@ export class FakeDrive {
         const body = await bytesOf(init.body);
         if (u.pathname === '/drive/v3/files' && method === 'GET') return this.list(u);
         if (u.pathname === '/drive/v3/files' && method === 'POST') return this.create(JSON.parse(text(body)), new Uint8Array(0));
+        const pm = /^\/drive\/v3\/files\/([^/]+)\/permissions(?:\/([^/]+))?$/.exec(u.pathname);
+        if (pm) return this.permissionCall(pm[1], pm[2] ?? null, method, body);
         const m = /^\/drive\/v3\/files\/([^/]+)$/.exec(u.pathname);
         if (m && method === 'GET') return u.searchParams.get('alt') === 'media' ? this.media(m[1], headers.range) : this.meta(m[1]);
         if (m && method === 'PATCH') return this.patch(m[1], JSON.parse(text(body)));
@@ -59,6 +77,43 @@ export class FakeDrive {
         if (up) return this.upload(u, method, up[1] ?? null, headers, body);
         return json({ error: { code: 404 } }, 404);
     };
+
+    /** Der Download ohne Anmeldung (wie drive.usercontent.google.com am 14.12.). */
+    readonly oeffentlichFetch = async (url: string, init: RequestInit = {}): Promise<Response> => {
+        this.oeffentlichCalls.push({ url, init });
+        const u = new URL(url);
+        if (u.origin !== 'https://drive.usercontent.google.com' || u.pathname !== '/download')
+            throw new Error(`FakeDrive: fremde oeffentliche Adresse ${u.origin}${u.pathname}`);
+        const id = u.searchParams.get('id') ?? '';
+        const gestoert = this.oeffentlichStoerung?.(id);
+        if (gestoert) return gestoert;
+        const f = this.files.get(id);
+        const html = { 'content-type': 'text/html; charset=utf-8' };
+        // Wie Google: eine Datei im Papierkorb bleibt ueber den Link erreichbar (bis zu 30 Tage).
+        if (!f || !this.istOeffentlich(id))
+            return new Response('<html><title>Error 404 (Not Found)!!1</title></html>', { status: 404, headers: html });
+        const total = f.content.byteLength;
+        const basis = { 'content-type': f.mimeType, 'content-disposition': `attachment; filename="${f.name}"`, 'accept-ranges': 'bytes' };
+        const range = new Headers(init.headers).get('range');
+        if (!range) return new Response(f.content.slice(), { status: 200, headers: { ...basis, 'content-length': String(total) } });
+        const m = /^bytes=(\d*)-(\d*)$/.exec(range);
+        let start = m && m[1] !== '' ? Number(m[1]) : NaN;
+        let end = m && m[2] !== '' ? Number(m[2]) : total - 1;
+        if (m && m[1] === '') {
+            start = Math.max(0, total - Number(m[2]));
+            end = total - 1;
+        }
+        if (!m || start >= total || start > end) return new Response('<html>416</html>', { status: 416, headers: html });
+        end = Math.min(end, total - 1);
+        return new Response(f.content.slice(start, end + 1), {
+            status: 206,
+            headers: { ...basis, 'content-range': `bytes ${start}-${end}/${total}`, 'content-length': String(end - start + 1) },
+        });
+    };
+
+    istOeffentlich(id: string): boolean {
+        return (this.permissions.get(id) ?? []).some((p) => p.type === 'anyone');
+    }
 
     addFile(partial: Partial<FakeFile> & { name: string; content?: Uint8Array | string }): FakeFile {
         const content =
@@ -86,7 +141,7 @@ export class FakeDrive {
     }
 
     private newId(): string {
-        return `fakeid${String(this.next++).padStart(8, '0')}xyz`;
+        return `${this.idPraefix}${String(this.next++).padStart(8, '0')}xyz`;
     }
 
     private tick(): string {
@@ -168,6 +223,33 @@ export class FakeDrive {
                 'content-length': String(end - start + 1),
             },
         });
+    }
+
+    private permissionCall(fileId: string, permId: string | null, method: string, body: Uint8Array): Response {
+        const f = this.files.get(fileId);
+        if (!f) return json({ error: { code: 404, errors: [{ reason: 'notFound' }] } }, 404);
+        const liste = this.permissions.get(fileId) ?? [];
+        if (!permId && method === 'GET') return json({ permissions: liste.map((p) => ({ ...p })) });
+        if (!permId && method === 'POST') {
+            const meta = JSON.parse(text(body)) as Record<string, unknown>;
+            const p: FakePermission = {
+                id: meta.type === 'anyone' ? 'anyoneWithLink' : `perm${this.next++}`,
+                type: String(meta.type),
+                role: String(meta.role),
+                allowFileDiscovery: meta.allowFileDiscovery === true,
+            };
+            this.permissions.set(fileId, [...liste.filter((x) => x.id !== p.id), p]);
+            return json({ id: p.id });
+        }
+        if (permId && method === 'DELETE') {
+            if (!liste.some((p) => p.id === permId)) return json({ error: { code: 404, errors: [{ reason: 'notFound' }] } }, 404);
+            this.permissions.set(
+                fileId,
+                liste.filter((p) => p.id !== permId),
+            );
+            return new Response(null, { status: 204 });
+        }
+        return json({ error: { code: 400 } }, 400);
     }
 
     private patch(id: string, meta: Record<string, unknown>): Response {

@@ -1,5 +1,18 @@
 # @martinschmieschek/slopdogs-dogs-drive
 
+## 0.2.0
+
+### Minor Changes
+
+- Public files without the owner's connection.
+  - `DriveClient.oeffentlichMachen(id)`: shares a SlopDogs file in Drive itself as "anyone with the link" (`type: anyone`, `role: reader`, `allowFileDiscovery: false`; `permissions.create` accepts the scope `drive.file`). Idempotent: an existing `anyone` permission is kept, no second one. Only files with the SlopDogs marker.
+  - `DriveClient.oeffentlichEntziehen(id)`: deletes every `anyone` permission of the file (listed, then deleted by id). Idempotent; a permission already gone (404) counts as done.
+  - `DriveClient.ladeOeffentlich(driveId, fetchFn, { range?, signal?, erwarteteGroesse?, erwarteterTyp?, kopfFristMs? })` (static): loads a shared file with no token, key or cookie from `https://drive.usercontent.google.com/download?id=<id>&export=download` — the only host, `redirect: 'manual'`, `credentials: 'omit'`, id checked by regex. Measured 14.12.: 200 without redirect, `Content-Disposition: attachment`, Range → 206 with `Content-Range`, out of range → 416, private/unknown → 404 (HTML). The answer is checked strictly and anything else fails with a `DriveFehler`, never returned as the file: any 3xx, 401/403/404 → `nicht_oeffentlich`; no `Content-Disposition: attachment`, HTML (`text/html`, `application/xhtml+xml`) unless exactly that type is expected, 206 without a range request, wrong start, total size or length → `keine_datei`; 429/503 → `drive_ausgelastet`; 416 → `bereich_ungueltig`. A deadline of 10 s applies until the headers arrive (not to the body). Messages never contain the Drive id. This download path is not officially documented by Google; callers keep a fallback.
+  - The public download asks for `accept-encoding: identity` and refuses a packed answer (`content-encoding` other than identity) and a 206 that reaches past the requested end. No answer at all (network, header deadline) is `oeffentlich_nicht_erreichbar`, not `nicht_oeffentlich`: a slow Google says nothing about the sharing.
+  - New error codes `nicht_oeffentlich`, `keine_datei`, `oeffentlich_nicht_erreichbar`; new type `OeffentlichFetch`.
+  - `DriveDateienRetriever.dateiDienst` (`DriveDateiDienst`: `version`, `DriveClient`, `DriveFehler`, `maxBytes`): the server finds the file service on the dog class of its app config and never imports this package itself — a config without this dog has no file feature and does not load the package.
+  - `DriveDateienRetriever.mcpGuidance`: public files stay reachable at `/f/` when the Google connection expires; uploading, deleting and sharing still need it; `freigeben:true` uploads as public.
+
 ## 0.1.0
 
 ### Minor Changes

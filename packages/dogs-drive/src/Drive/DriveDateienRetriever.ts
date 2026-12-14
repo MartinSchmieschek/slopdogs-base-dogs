@@ -17,6 +17,7 @@ import { Dog, IHuntingSeason, type ICacheHandler, type ICacheable, type IHunting
 import type { DriveGoogleAnmeldung, DriveLaufKontext } from './laufKontext';
 import { DriveClient } from './DriveClient';
 import { DriveFehler } from './driveTypes';
+import { DRIVE_DATEI_DIENST, type DriveDateiDienst } from './dateiDienst';
 import { DriveDateienQueryPact, type DriveDateienQuery } from './pacts';
 import { parseDriveQuery, type DriveParams } from './driveQuery';
 import type { DriveDateienErgebnis, DriveNichtVerbunden, DriveVerbunden } from './interfaces/driveDateienTypes';
@@ -44,6 +45,12 @@ export class DriveDateienRetriever extends Dog<DriveDateienErgebnis> implements 
         },
     ];
 
+    /**
+     * Fuer den Server: Drive-Client, Fehlerklasse und Grenze dieses Pakets. Der Server findet sie ueber die Base-Dogs der
+     * App-Config und importiert dogs-drive nie selbst — ohne diesen Dog in der Config gibt es keine Dateifunktion.
+     */
+    static readonly dateiDienst: DriveDateiDienst = DRIVE_DATEI_DIENST;
+
     /** Ergebnis haengt am Nutzer; der Server stuft ohnehin mindestens auf `persoenlich` (anmeldung google). */
     static readonly cacheClass = 'persoenlich';
 
@@ -51,7 +58,9 @@ export class DriveDateienRetriever extends Dog<DriveDateienErgebnis> implements 
         'DriveDateienRetriever liest im Kennel-Lauf NUR (Liste, Metadaten, Text bis 1 MB) — aus dem Drive dessen, der den Kennel ausfuehrt, ' +
         'und nur wenn alle eigenen Dogs im Kennel von ihm selbst stammen. Schreiben, Loeschen und Freigeben gehen nicht ueber Dogs, sondern ' +
         'ueber die MCP-Werkzeuge dateien_ablegen, dateien_hochladen_adresse, dateien_freigeben, dateien_loeschen. Fuer Bilder auf einer Kennel-Seite: ' +
-        'Datei freigeben und die oeffentliche Adresse (`oeffentlich`, Form https://…/f/<id>) als <img src> verwenden — sie gilt auch anonym. ' +
+        'Datei freigeben (oder gleich oeffentlich hochladen: freigeben:true) und die oeffentliche Adresse (`oeffentlich`, Form https://…/f/<id>) als ' +
+        '<img src>, Audio- oder Modell-URL verwenden — sie gilt auch anonym. Oeffentliche Dateien bleiben ueber /f/ erreichbar, auch wenn die ' +
+        'Google-Verbindung ablaeuft (Testmodus: nach 7 Tagen); Hochladen, Loeschen und Freigeben brauchen die Verbindung weiter. ' +
         'Ohne Verbindung liefert der Dog `verbunden: false` mit `grund` und `verbindenPfad`; die Seite muss das zeigen koennen.';
 
     private cacheHandler?: ICacheHandler;

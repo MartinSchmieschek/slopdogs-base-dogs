@@ -17,10 +17,21 @@
  *
  * Lesen und Schreiben liegen in derselben Klasse; wer schreiben darf, entscheidet der Aufrufer (der Server). Der
  * Base-Dog ruft nur `liste`, `metadaten` und `text`.
+ *
+ * Dazu ein statischer Weg ohne Verbindung: `ladeOeffentlich` laedt eine in Drive fuer „Jeder mit dem Link“ freigegebene
+ * Datei von https://drive.usercontent.google.com (Freigabe setzt `oeffentlichMachen`, nimmt `oeffentlichEntziehen`).
  */
 
 import { randomBytes } from 'node:crypto';
-import { DRIVE_MAX_BYTES, DriveFehler, type DriveAnfrage, type DriveDatei, type DriveFetch, type DriveHochladen } from './driveTypes';
+import {
+    DRIVE_MAX_BYTES,
+    DriveFehler,
+    type DriveAnfrage,
+    type DriveDatei,
+    type DriveFetch,
+    type DriveHochladen,
+    type OeffentlichFetch,
+} from './driveTypes';
 
 /** Roh-Datei, wie Drive sie mit `fields=…` liefert. */
 interface DriveRoh {
@@ -54,6 +65,18 @@ export interface DriveStromOptionen {
     signal?: AbortSignal;
 }
 
+export interface DriveOeffentlichOptionen {
+    /** Ein einzelner Bereich (`bytes=a-b`, `bytes=a-`, `bytes=-n`), an Google durchgereicht. */
+    range?: string;
+    signal?: AbortSignal;
+    /** Die bekannte Groesse der Datei (Tabelle des Servers): Laenge bzw. Gesamtgroesse der Antwort muessen passen. */
+    erwarteteGroesse?: number;
+    /** Der bekannte Typ der Datei: nur dann darf die Antwort HTML sein. */
+    erwarteterTyp?: string;
+    /** Frist bis zu den Kopfzeilen (Tests); Standard `OEFFENTLICH_KOPF_FRIST_MS`. */
+    kopfFristMs?: number;
+}
+
 export interface DriveClientOptionen {
     /** Die Groesse eines resumable Stuecks; ein Vielfaches von 256 KiB (Drive). Standard 4 MiB. */
     stueckBytes?: number;
@@ -70,6 +93,13 @@ export class DriveClient {
     /** Die oeffentliche Adresse einer freigegebenen Datei — setzt und entfernt nur der Server. */
     static readonly FREIGABE_PROPERTY = 'slopdogsOeffentlich';
     static readonly FELDER = 'id,name,mimeType,size,modifiedTime,createdTime,md5Checksum,version,trashed,appProperties';
+    /** Der einzige Host fuer den oeffentlichen Download ohne Verbindung (`ladeOeffentlich`). */
+    static readonly OEFFENTLICH_HOST = 'https://drive.usercontent.google.com';
+    static readonly OEFFENTLICH_DOWNLOAD = `${DriveClient.OEFFENTLICH_HOST}/download`;
+    /** So lange darf der oeffentliche Download bis zu den Kopfzeilen brauchen (gemessen 1,4-2,0 s). */
+    static readonly OEFFENTLICH_KOPF_FRIST_MS = 10_000;
+    private static readonly HTML_TYPEN: ReadonlySet<string> = new Set(['text/html', 'application/xhtml+xml']);
+    private static readonly PERM_ID_RX = /^[A-Za-z0-9_-]{1,200}$/;
     private static readonly STUECK_BASIS = 256 * 1024;
     private static readonly ID_RX = /^[A-Za-z0-9_-]{10,200}$/;
     private static readonly MIME_RX = /^[a-z0-9][a-z0-9!#$&^_.+-]{0,126}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,126}$/;
@@ -318,6 +348,161 @@ export class DriveClient {
         const datei = DriveClient.dateiAus(roh);
         if (!datei) throw new DriveFehler('nicht_gefunden', 'Datei nicht gefunden.', 404);
         return datei;
+    }
+
+    // ------------------------------------------------------------------ Freigabe in Drive (nur Server)
+
+    /**
+     * Die Datei in Drive fuer „Jeder mit dem Link“ lesbar machen (`type: anyone`, `role: reader`, nicht auffindbar).
+     * Danach laedt `ladeOeffentlich` sie ohne Verbindung. Idempotent: besteht schon eine `anyone`-Berechtigung, bleibt
+     * sie, wie sie ist (keine zweite). Nur Dateien von SlopDogs (Marker); mit `drive.file` erlaubt (permissions.create).
+     */
+    async oeffentlichMachen(id: string): Promise<void> {
+        await this.metadaten(id);
+        if ((await this.anyoneBerechtigungen(id)).length > 0) return;
+        await this.json(`${DriveClient.API}/${DriveClient.pruefeId(id)}/permissions?fields=id`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json; charset=UTF-8' },
+            body: JSON.stringify({ type: 'anyone', role: 'reader', allowFileDiscovery: false }),
+        });
+    }
+
+    /**
+     * Jede `anyone`-Berechtigung der Datei loeschen — danach liefert der oeffentliche Download nichts mehr. Idempotent:
+     * ohne solche Berechtigung passiert nichts; eine schon geloeschte (404) gilt als erledigt. Fehlt die Datei selbst,
+     * wirft es `nicht_gefunden` (der Aufrufer entscheidet, ob das „nicht oeffentlich“ heisst).
+     */
+    async oeffentlichEntziehen(id: string): Promise<void> {
+        for (const permId of await this.anyoneBerechtigungen(id)) {
+            try {
+                await this.json(`${DriveClient.API}/${DriveClient.pruefeId(id)}/permissions/${permId}`, { method: 'DELETE' });
+            } catch (err) {
+                if (!(err instanceof DriveFehler && err.code === 'nicht_gefunden')) throw err;
+            }
+        }
+    }
+
+    /** Die IDs der `anyone`-Berechtigungen einer Datei (gepruefte Zeichen, nie ungeprueft in eine Adresse). */
+    private async anyoneBerechtigungen(id: string): Promise<string[]> {
+        const ids: string[] = [];
+        let seite: string | null = null;
+        for (let runde = 0; runde < 20; runde++) {
+            const params = new URLSearchParams({ fields: 'nextPageToken,permissions(id,type)', pageSize: '100' });
+            if (seite) params.set('pageToken', seite);
+            const json = (await this.json(`${DriveClient.API}/${DriveClient.pruefeId(id)}/permissions?${params}`, { method: 'GET' })) as {
+                permissions?: { id?: unknown; type?: unknown }[];
+                nextPageToken?: unknown;
+            };
+            for (const p of json.permissions ?? []) {
+                if (p.type === 'anyone' && typeof p.id === 'string' && DriveClient.PERM_ID_RX.test(p.id)) ids.push(p.id);
+            }
+            seite = typeof json.nextPageToken === 'string' && /^[\x21-\x7e]{1,2048}$/.test(json.nextPageToken) ? json.nextPageToken : null;
+            if (!seite) break;
+        }
+        return ids;
+    }
+
+    // ------------------------------------------------------------------ Oeffentlich laden (ohne Verbindung)
+
+    /**
+     * Eine in Drive oeffentlich freigegebene Datei OHNE Verbindung laden (kein Token, kein Schluessel, keine Cookies):
+     * `GET https://drive.usercontent.google.com/download?id=<id>&export=download`. Gemessen 14.12.: 200 ohne Umleitung,
+     * `Content-Disposition: attachment`, Range → 206 mit `Content-Range`, ausserhalb → 416, unbekannt/privat → 404 (HTML).
+     *
+     * Der Weg ist bei Google nicht offiziell dokumentiert. Deshalb wird die Antwort streng geprueft, und jede Abweichung
+     * ist ein Fehlschlag (DriveFehler) — nie wird etwas anderes als die Datei zurueckgegeben:
+     *   - nur dieser Host, keine Umleitung (jede 3xx scheitert), die Drive-ID per Regex geprueft, ungepackt (identity);
+     *   - nur 200 oder 206; 206 nur auf eine Range-Anfrage, mit passendem Start und passender Gesamtgroesse;
+     *   - `Content-Disposition: attachment` muss da sein (Googles Hinweis-, Fehler-, Virus- und Quota-Seiten haben es nicht);
+     *   - HTML (`text/html`, `application/xhtml+xml`) nur, wenn genau dieser Typ erwartet wird;
+     *   - mit `erwarteteGroesse`: Laenge (200) bzw. Gesamtgroesse und Teil-Laenge (206) muessen stimmen.
+     * Bis die Kopfzeilen da sind, gilt eine Frist (`OEFFENTLICH_KOPF_FRIST_MS`); der Body selbst hat keine.
+     * Fehlermeldungen nennen die Drive-ID nie.
+     */
+    static async ladeOeffentlich(driveId: string, fetchFn: OeffentlichFetch, optionen: DriveOeffentlichOptionen = {}): Promise<Response> {
+        const id = DriveClient.pruefeId(driveId);
+        const range = optionen.range ? DriveClient.pruefeRange(optionen.range) : null;
+        const url = `${DriveClient.OEFFENTLICH_DOWNLOAD}?${new URLSearchParams({ id, export: 'download' })}`;
+        const frist = new AbortController();
+        const uhr = setTimeout(() => frist.abort(), optionen.kopfFristMs ?? DriveClient.OEFFENTLICH_KOPF_FRIST_MS);
+        const weiter = () => frist.abort();
+        optionen.signal?.addEventListener('abort', weiter, { once: true });
+        if (optionen.signal?.aborted) frist.abort();
+        let res: Response;
+        try {
+            res = await fetchFn(url, {
+                method: 'GET',
+                // Ungepackt: die Laengenpruefung gilt den Bytes der Datei, nicht einer Kompression unterwegs.
+                headers: range ? { range, 'accept-encoding': 'identity' } : { 'accept-encoding': 'identity' },
+                redirect: 'manual',
+                credentials: 'omit',
+                signal: frist.signal,
+            });
+        } catch {
+            optionen.signal?.removeEventListener('abort', weiter);
+            throw new DriveFehler('oeffentlich_nicht_erreichbar', 'Der oeffentliche Download antwortet nicht.', 504);
+        } finally {
+            clearTimeout(uhr);
+        }
+        // Bricht der Aufrufer spaeter ab, bricht auch der Body ab (das Signal bleibt bis dahin verbunden).
+        try {
+            DriveClient.pruefeOeffentlich(res, range, optionen);
+            return res;
+        } catch (err) {
+            optionen.signal?.removeEventListener('abort', weiter);
+            await DriveClient.verwirf(res);
+            throw err;
+        }
+    }
+
+    private static pruefeOeffentlich(res: Response, range: string | null, optionen: DriveOeffentlichOptionen): void {
+        const s = res.status;
+        if (s === 416) throw new DriveFehler('bereich_ungueltig', 'Der verlangte Bereich liegt ausserhalb der Datei.', 416);
+        if (s === 429 || s === 503) throw new DriveFehler('drive_ausgelastet', 'Der oeffentliche Download drosselt gerade.', 503);
+        if (s >= 300 && s < 400) throw new DriveFehler('nicht_oeffentlich', 'Der oeffentliche Download leitet um.', 404);
+        if (s === 401 || s === 403 || s === 404) throw new DriveFehler('nicht_oeffentlich', 'Die Datei ist nicht oeffentlich.', 404);
+        if (s !== 200 && s !== 206) throw new DriveFehler('drive_fehler', `Der oeffentliche Download antwortet mit HTTP ${s}.`, 502);
+        if (s === 206 && !range) throw DriveClient.keineDatei('Teilantwort ohne Bereich');
+
+        const kodierung = (res.headers.get('content-encoding') ?? '').trim().toLowerCase();
+        if (kodierung && kodierung !== 'identity') throw DriveClient.keineDatei('gepackt');
+        const disposition = (res.headers.get('content-disposition') ?? '').trim();
+        if (!/^attachment(\s*;|$)/i.test(disposition)) throw DriveClient.keineDatei('kein Download');
+        const typ = (res.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
+        const erwartet = (optionen.erwarteterTyp ?? '').split(';')[0].trim().toLowerCase();
+        if (DriveClient.HTML_TYPEN.has(typ) && typ !== erwartet) throw DriveClient.keineDatei('HTML statt Datei');
+
+        const groesse = optionen.erwarteteGroesse;
+        if (groesse === undefined) return;
+        const laenge = DriveClient.zahl(res.headers.get('content-length'));
+        if (s === 200) {
+            if (laenge !== groesse) throw DriveClient.keineDatei('Laenge passt nicht');
+            return;
+        }
+        const cr = /^bytes (\d{1,15})-(\d{1,15})\/(\d{1,15})$/.exec((res.headers.get('content-range') ?? '').trim());
+        if (!cr || Number(cr[3]) !== groesse) throw DriveClient.keineDatei('Bereich passt nicht');
+        const start = Number(cr[1]);
+        const ende = Number(cr[2]);
+        const verlangt = /^bytes=(\d*)-(\d*)$/.exec(range!)!;
+        const startVerlangt = verlangt[1] === '' ? Math.max(0, groesse - Number(verlangt[2])) : Number(verlangt[1]);
+        const endeVerlangt = verlangt[1] === '' || verlangt[2] === '' ? groesse - 1 : Math.min(Number(verlangt[2]), groesse - 1);
+        if (start !== startVerlangt || ende < start || ende > endeVerlangt) throw DriveClient.keineDatei('Bereich passt nicht');
+        if (laenge !== null && laenge !== ende - start + 1) throw DriveClient.keineDatei('Teil-Laenge passt nicht');
+    }
+
+    private static keineDatei(grund: string): DriveFehler {
+        return new DriveFehler('keine_datei', `Der oeffentliche Download lieferte nicht die Datei (${grund}).`, 502);
+    }
+
+    private static zahl(raw: string | null): number | null {
+        return raw !== null && /^\d{1,15}$/.test(raw.trim()) ? Number(raw.trim()) : null;
+    }
+
+    /** Ein einzelner Bereich (bytes=a-b, bytes=a-, bytes=-n); sonst `bereich_ungueltig`. */
+    private static pruefeRange(range: string): string {
+        if (!/^bytes=(\d{1,15}-\d{0,15}|-\d{1,15})$/.test(range))
+            throw new DriveFehler('bereich_ungueltig', 'Nur ein einzelner Bereich (bytes=a-b).', 416);
+        return range;
     }
 
     // ------------------------------------------------------------------ Upload intern

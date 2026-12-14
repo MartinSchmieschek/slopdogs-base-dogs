@@ -13,6 +13,12 @@ export type DriveFetch = (url: string, init?: DriveAnfrage) => Promise<Response>
 /** Ein RequestInit ohne Umleitungs-Wahl: die Verbindung folgt keiner Umleitung. */
 export type DriveAnfrage = Omit<RequestInit, 'redirect'>;
 
+/**
+ * Ein schlichtes `fetch` ohne Zugang (im Server das globale `fetch`) fuer den oeffentlichen Download einer freigegebenen
+ * Datei. Der Client setzt selbst `redirect: 'manual'` und `credentials: 'omit'`.
+ */
+export type OeffentlichFetch = (url: string, init?: RequestInit) => Promise<Response>;
+
 /** Eine Datei im Ordner „SlopDogs“, so wie Lister und Leser sie sehen. */
 export interface DriveDatei {
     /** Die Drive-Datei-ID — nie die oeffentliche ID von `/f/`. */
@@ -52,7 +58,13 @@ export type DriveFehlerCode =
     | 'speicher_voll'
     | 'drive_ausgelastet'
     | 'bereich_ungueltig'
-    | 'drive_fehler';
+    | 'drive_fehler'
+    /** Oeffentlicher Download: Google liefert die Datei nicht ohne Anmeldung (nicht oder nicht mehr freigegeben, fehlt). */
+    | 'nicht_oeffentlich'
+    /** Oeffentlicher Download: statt der Datei kam etwas anderes (HTML-Seite, falsche Laenge, falscher Bereich). */
+    | 'keine_datei'
+    /** Oeffentlicher Download: keine Antwort (Netz, Frist bis zu den Kopfzeilen) — kein Hinweis auf die Freigabe. */
+    | 'oeffentlich_nicht_erreichbar';
 
 /** Ein Fehler des Drive-Clients: `code` ist stabil, `message` fuer Menschen — nie mit Token oder Rumpf von Google. */
 export class DriveFehler extends Error {
