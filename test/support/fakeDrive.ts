@@ -3,7 +3,8 @@
  * Inhalt mit Range, multipart und resumable Upload (308, Range, Abbruch per DELETE), Papierkorb, Berechtigungen
  * (`/permissions`). `fetch` spricht nur https://www.googleapis.com — alles andere ist ein Testfehler. Dazu
  * `oeffentlichFetch`: der Download ohne Anmeldung auf https://drive.usercontent.google.com, so wie am 14.12. gemessen
- * (200 mit attachment, Range → 206, 416, sonst 404 als HTML). Kein Netz.
+ * (200 mit attachment, Range → 206, 416, sonst 404 als HTML). Kein Netz. Die Liste versteht `'<id>' in parents`,
+ * mehrere `appProperties has {…}` und `name='…'` (maskiert wie bei Google) — genug fuer die Kennel-Ablage.
  */
 
 import { createHash } from 'node:crypto';
@@ -115,7 +116,7 @@ export class FakeDrive {
         return (this.permissions.get(id) ?? []).some((p) => p.type === 'anyone');
     }
 
-    addFile(partial: Partial<FakeFile> & { name: string; content?: Uint8Array | string }): FakeFile {
+    addFile(partial: Omit<Partial<FakeFile>, 'content'> & { name: string; content?: Uint8Array | string }): FakeFile {
         const content =
             typeof partial.content === 'string' ? new TextEncoder().encode(partial.content) : (partial.content ?? new Uint8Array(0));
         const id = partial.id ?? this.newId();
@@ -158,6 +159,7 @@ export class FakeDrive {
             ...(isFolder ? {} : { size: String(f.content.byteLength), md5Checksum: createHash('md5').update(f.content).digest('hex') }),
             version: String(f.version),
             trashed: f.trashed,
+            parents: [...f.parents],
             createdTime: f.createdTime,
             modifiedTime: f.modifiedTime,
             appProperties: { ...f.appProperties },
@@ -169,8 +171,16 @@ export class FakeDrive {
         let files = [...this.files.values()].filter((f) => !f.trashed);
         const parent = /'([^']+)' in parents/.exec(q)?.[1];
         if (parent) files = files.filter((f) => f.parents.includes(parent));
-        const prop = /appProperties has \{ key='([^']+)' and value='([^']+)' \}/.exec(q);
-        if (prop) files = files.filter((f) => f.appProperties[prop[1]] === prop[2]);
+        // Alle appProperties-Bedingungen (mit `and` verknuepft), Werte wie im Drive-Query maskiert.
+        for (const prop of q.matchAll(/appProperties has \{ key='((?:[^'\\]|\\.)+)' and value='((?:[^'\\]|\\.)*)' \}/g)) {
+            const key = unescapeQ(prop[1]);
+            const value = unescapeQ(prop[2]);
+            files = files.filter((f) => f.appProperties[key] === value);
+        }
+        const name = /(?:^|\s)name='((?:[^'\\]|\\.)*)'/.exec(q);
+        if (name) files = files.filter((f) => f.name === unescapeQ(name[1]));
+        // Wie Google: ein Hochkomma ausserhalb eines (maskierten) Textes ist ein kaputter Query.
+        if (q.replace(/'(?:[^'\\]|\\.)*'/g, '').includes("'")) throw new Error('FakeDrive: unmaskiertes Hochkomma im Query');
         if (q.includes("mimeType='application/vnd.google-apps.folder'"))
             files = files.filter((f) => f.mimeType === 'application/vnd.google-apps.folder');
         const size = Number(u.searchParams.get('pageSize') ?? 100);
@@ -333,6 +343,11 @@ export class FakeDrive {
         }
         return new Response(null, { status: 308, headers: s.length > 0 ? { range: `bytes=0-${s.length - 1}` } : {} });
     }
+}
+
+/** Ein Text aus einem Drive-Query (`\'` und `\\` entmaskiert). */
+function unescapeQ(raw: string): string {
+    return raw.replace(/\\(.)/g, '$1');
 }
 
 function json(value: unknown, status = 200): Response {

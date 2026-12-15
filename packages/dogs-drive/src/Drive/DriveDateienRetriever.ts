@@ -18,6 +18,8 @@ import type { DriveGoogleAnmeldung, DriveLaufKontext } from './laufKontext';
 import { DriveClient } from './DriveClient';
 import { DriveFehler } from './driveTypes';
 import { DRIVE_DATEI_DIENST, type DriveDateiDienst } from './dateiDienst';
+import { DATEIEN_PLUGIN } from './plugin/plugin';
+import type { DriveDogPlugin } from './plugin/pluginTypen';
 import { DriveDateienQueryPact, type DriveDateienQuery } from './pacts';
 import { parseDriveQuery, type DriveParams } from './driveQuery';
 import type { DriveDateienErgebnis, DriveNichtVerbunden, DriveVerbunden } from './interfaces/driveDateienTypes';
@@ -51,15 +53,23 @@ export class DriveDateienRetriever extends Dog<DriveDateienErgebnis> implements 
      */
     static readonly dateiDienst: DriveDateiDienst = DRIVE_DATEI_DIENST;
 
+    /**
+     * Plugin `dateien` (core 0.3.7, Teil 7.8): MCP-Werkzeuge `dateien_*`, REST unter `/api/dateien`, Kurzweg `/f/`,
+     * System-Kennel `datei`, Kennel-Ablage. Der Server registriert es nur, wenn dieser Dog in der Config steht.
+     * Aeltere Server lesen weiter `dateiDienst`.
+     */
+    static readonly plugin: DriveDogPlugin = DATEIEN_PLUGIN;
+
     /** Ergebnis haengt am Nutzer; der Server stuft ohnehin mindestens auf `persoenlich` (anmeldung google). */
     static readonly cacheClass = 'persoenlich';
 
     static readonly mcpGuidance: string =
         'DriveDateienRetriever liest im Kennel-Lauf NUR (Liste, Metadaten, Text bis 1 MB) — aus dem Drive dessen, der den Kennel ausfuehrt, ' +
         'und nur wenn alle eigenen Dogs im Kennel von ihm selbst stammen. Schreiben, Loeschen und Freigeben gehen nicht ueber Dogs, sondern ' +
-        'ueber die MCP-Werkzeuge dateien_ablegen, dateien_hochladen_adresse, dateien_freigeben, dateien_loeschen. Fuer Bilder auf einer Kennel-Seite: ' +
-        'Datei freigeben (oder gleich oeffentlich hochladen: freigeben:true) und die oeffentliche Adresse (`oeffentlich`, Form https://…/f/<id>) als ' +
-        '<img src>, Audio- oder Modell-URL verwenden — sie gilt auch anonym. Oeffentliche Dateien bleiben ueber /f/ erreichbar, auch wenn die ' +
+        'ueber die MCP-Werkzeuge dateien_ablegen, dateien_hochladen_adresse, dateien_freigeben, dateien_loeschen (ein Kennel-Lauf legt Dateien nur ueber ' +
+        'DriveAblageRetriever ab). Fuer Bilder auf einer Kennel-Seite: ' +
+        'Datei freigeben (oder gleich oeffentlich hochladen: freigeben:true) und die oeffentliche Adresse (`oeffentlich`, Form https://…/k/datei?datei=<id>) als ' +
+        '<img src>, Audio- oder Modell-URL verwenden — sie gilt auch anonym. Oeffentliche Dateien bleiben erreichbar, auch wenn die ' +
         'Google-Verbindung ablaeuft (Testmodus: nach 7 Tagen); Hochladen, Loeschen und Freigeben brauchen die Verbindung weiter. ' +
         'Ohne Verbindung liefert der Dog `verbunden: false` mit `grund` und `verbindenPfad`; die Seite muss das zeigen koennen.';
 
@@ -81,7 +91,7 @@ export class DriveDateienRetriever extends Dog<DriveDateienErgebnis> implements 
     get description(): string {
         return (
             'Files in the "SlopDogs" folder of the runner\'s own Google Drive (right drive.file: SlopDogs only sees what it created). ' +
-            'Read-only in a kennel run: without query the list (name, mimeType, size, modified, public /f/ address if shared, newest first, ' +
+            'Read-only in a kennel run: without query the list (name, mimeType, size, modified, public address if shared, newest first, ' +
             'page via seite); with datei=<driveId> the metadata of that file; with inhalt=text also its text (text-like types up to 1 MB). ' +
             'Writing, deleting and sharing are not possible here — use the MCP tools dateien_ablegen, dateien_freigeben, dateien_loeschen. ' +
             'Needs the runner\'s own Google connection (account page "Keys & connections"); anonymous runs, foreign kennels and expired ' +
@@ -173,7 +183,7 @@ async function gecacht<T>(cache: ICacheHandler | undefined, key: string, laden: 
 function nichtVerbunden(grund: DriveNichtVerbunden['grund']): DriveNichtVerbunden {
     const hinweise: Record<DriveNichtVerbunden['grund'], string> = {
         kein_kontext: 'Dieser Server gibt Base-Dogs keinen Lauf-Kontext (core vor 0.3.4).',
-        anonym: 'Nicht angemeldet: Drive-Dateien gibt es nur fuer den angemeldeten Nutzer. Oeffentliche Dateien laufen ueber ihre /f/-Adresse.',
+        anonym: 'Nicht angemeldet: Drive-Dateien gibt es nur fuer den angemeldeten Nutzer. Oeffentliche Dateien laufen ueber ihre oeffentliche Adresse (/k/datei?datei=…).',
         nicht_verbunden:
             'Keine Google-Verbindung in diesem Lauf: nicht verbunden, Recht drive.file fehlt, oder der Kennel enthaelt Dogs, die nicht von dir stammen.',
         verbindung_ungueltig: 'Google nimmt die Verbindung nicht mehr an (abgelaufen oder widerrufen) — bitte neu verbinden.',
