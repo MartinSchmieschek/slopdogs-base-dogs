@@ -101,11 +101,8 @@ test('Plugin: Form wie core IDogPlugin — Name dateien, Werkzeuge, Routen, Kurz
             'DELETE /:id pflicht',
         ],
     );
-    assert.equal(p.kurzweg!.praefix, 'f');
-    assert.ok(p.kurzweg!.idMuster.test('AbCdEfGhIjKlMnOpQrStUv'));
-    assert.ok(!p.kurzweg!.idMuster.test('AbCdEfGhIjKlMnOpQrStU'));
-    assert.ok(!p.kurzweg!.idMuster.test('../../etc/passwd0000000'));
-    assert.equal(p.kurzweg!.ziel('AbCdEfGhIjKlMnOpQrStUv'), '/k/datei?datei=AbCdEfGhIjKlMnOpQrStUv');
+    // 0.4.0: kein Kurzweg mehr — die einzige oeffentliche Adresse ist /k/datei?datei=<id>.
+    assert.equal('kurzweg' in p, false);
     assert.equal(p.systemKennel!.id, 'datei');
     assert.equal(p.systemKennel!.name, 'Datei');
     assert.deepEqual(p.systemKennel!.dogIds, ['base:DriveDateiAusgabeRetriever']);
@@ -387,7 +384,7 @@ test('Upload-PUT: stehender Body (kein Byte im Leerlauf) bricht ab — 408, nich
 test('Upload-Token: 10 min, einmal, an den Nutzer gebunden, gedeckelt; nur der Hash liegt im Speicher', () => {
     let jetzt = 1_000_000;
     const t = new HochladeTokens(() => jetzt);
-    const ziel = { userId: 'u', name: 'a', ersetzeId: null, freigeben: false };
+    const ziel = { userId: 'u', name: 'a', ersetzeId: null, freigeben: false, kennel: null };
     const a = t.ausgeben(ziel)!;
     assert.match(a.token, /^[A-Za-z0-9_-]{43}$/);
     assert.equal(a.ablaufMs, jetzt + HochladeTokens.GUELTIG_MS);

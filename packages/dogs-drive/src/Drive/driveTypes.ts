@@ -21,7 +21,7 @@ export type OeffentlichFetch = (url: string, init?: RequestInit) => Promise<Resp
 
 /** Eine Datei im Ordner „SlopDogs“, so wie Lister und Leser sie sehen. */
 export interface DriveDatei {
-    /** Die Drive-Datei-ID — nie die oeffentliche ID von `/f/`. */
+    /** Die Drive-Datei-ID — nie die oeffentliche ID (`?datei=`). */
     id: string;
     name: string;
     mimeType: string;
@@ -35,8 +35,9 @@ export interface DriveDatei {
     /** Drive-Version der Datei: steigt mit jeder Aenderung. */
     version: string | null;
     /**
-     * Die oeffentliche Adresse (`…/f/<id>`), wenn der Server die Datei freigegeben hat — aus einer appProperty, die
-     * nur der Server setzt. Die Wahrheit fuer `/f/` ist die Tabelle des Servers; das hier ist die Anzeige.
+     * Die oeffentliche Adresse (`…/k/datei?datei=<id>`), wenn der Server die Datei freigegeben hat. Die ID kommt aus einer
+     * appProperty, die nur der Server setzt; die Adresse wird immer neu aus ihr gebaut (0.4.0), auch wenn dort noch die
+     * alte Form `…/f/<id>` steht. Die Wahrheit ist die Freigabe-Tabelle des Servers; das hier ist die Anzeige.
      */
     oeffentlich: string | null;
 }
@@ -45,8 +46,13 @@ export interface DriveDatei {
 export interface DriveHochladen {
     name: string;
     mimeType: string;
-    /** Ersetzen statt neu anlegen: die Drive-ID einer Datei aus dem Ordner. */
+    /** Ersetzen statt neu anlegen: die Drive-ID einer Datei aus dem Ordner (sie bleibt, wo sie liegt). */
     ersetzeId?: string;
+    /**
+     * 0.4.0 (Teil 5): neu anlegen im Kennel-Ordner `SlopDogs/<kennel>` statt im Ordner „SlopDogs“ (angelegt, wenn er fehlt).
+     * Ob der Nutzer dort ablegen darf (nur der Kennel-Besitzer), prueft der Aufrufer.
+     */
+    kennel?: string;
 }
 
 export type DriveFehlerCode =
@@ -79,5 +85,5 @@ export class DriveFehler extends Error {
     }
 }
 
-/** Obergrenze je Datei (Upload und Auslieferung). */
+/** Obergrenze je Datei (Upload und Auslieferung); ein Besitzer kann sie fuer sein Drive senken (`IPluginHost.dateiGrenzen`). */
 export const DRIVE_MAX_BYTES = 25 * 1024 * 1024;

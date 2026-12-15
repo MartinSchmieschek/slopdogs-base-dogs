@@ -14,8 +14,8 @@
 
 import { Buffer } from 'node:buffer';
 import { Dog, IHuntingSeason, type IHuntingDog } from '@martinschmieschek/slopdogs-core';
-import { DATEI_AUSGABE_MAX_BYTES, istUint8Array } from './dateiAusgabe';
-import type { DriveGoogleAnmeldung, DriveKennelAblage, DriveLaufKontext } from './laufKontext';
+import { DATEI_AUSGABE_MAX_BYTES, base64Bytes, istUint8Array } from './dateiAusgabe';
+import type { DriveGoogleAnmeldung, DriveKennelAblage, DriveLaufKontext, DriveLuecke } from './laufKontext';
 import { DriveAblagePact, type DriveAblageEingabe } from './pacts';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -99,13 +99,7 @@ export async function legeAb(kontext: DriveLaufKontext | undefined, eingabe: unk
         throw new DriveAblageFehler('kein_kontext', 'this server gives dogs no storage (core before 0.3.7).');
     }
     const ablage = await kontext.ablage();
-    if (!ablage) {
-        throw new DriveAblageFehler(
-            'schreiben_aus',
-            'writing to Google Drive is not allowed in this run. The owner of the Google connection must set the write level in "Keys & connections" ' +
-                '("nur_ich": own runs in own kennels; "auch_andere": visitors too, only in kennels with "visitors may write"), and the runner or owner must be connected.',
-        );
-    }
+    if (!ablage) throw await ohneAblage(kontext);
     let ergebnis: { name: string; groesse: number; ueberschrieben: boolean };
     try {
         ergebnis = await ablage.lege(datei);
@@ -122,6 +116,41 @@ export async function legeAb(kontext: DriveLaufKontext | undefined, eingabe: unk
         ueberschrieben: ergebnis.ueberschrieben,
         stufe: ablage.stufe,
     };
+}
+
+const ABLAGE_HINWEISE: Partial<Record<DriveLuecke['grund'], string>> = {
+    anonym: 'not signed in, and this kennel does not let visitors write (its owner has not enabled "visitors may write" with write level "auch_andere").',
+    nicht_verbunden: 'you have no Google connection — connect Google in "Keys & connections" (/auth/verbinden/google).',
+    verbindung_ungueltig: 'your Google connection has expired or was revoked — reconnect in "Keys & connections" (/auth/verbinden/google).',
+    rechte_fehlen: 'your Google connection lacks drive.file — reconnect in "Keys & connections" (/auth/verbinden/google).',
+    schreiben_aus: 'writing is off on your Google connection — set the write level ("nur_ich" or "auch_andere") in "Keys & connections".',
+    nicht_bestaetigt:
+        'this kennel (or your dogs in it) is not confirmed as yours yet — confirm it in the kennel settings or with MCP update_kennel { besitzBestaetigen: true } (first { besitzVorschau: true } to see what gets confirmed). Reconnecting does not help.',
+    fremde_dogs:
+        'this kennel contains dogs that are not from your own hand (other owner, editors, unconfirmed) — no write access, connecting does not help.',
+    fremder_kennel:
+        'this kennel is not yours, and its owner does not let visitors write here ("visitors may write" plus write level "auch_andere" on their connection).',
+    nicht_verfuegbar: 'Google connections are not available on this server right now.',
+};
+
+/** Keine Ablage: der Grund vom Server (core 0.3.8, `ablageLuecke`), sonst der alte allgemeine Satz. Code bleibt `schreiben_aus`. */
+async function ohneAblage(kontext: DriveLaufKontext): Promise<DriveAblageFehler> {
+    let luecke: DriveLuecke | null = null;
+    try {
+        luecke = (await kontext.ablageLuecke?.()) ?? null;
+    } catch {
+        luecke = null;
+    }
+    const text = luecke ? ABLAGE_HINWEISE[luecke.grund] : undefined;
+    const pfad = luecke?.grund === 'nicht_bestaetigt' && luecke.bestaetigenPfad ? ` Settings: ${luecke.bestaetigenPfad}` : '';
+    const fehler = new DriveAblageFehler(
+        'schreiben_aus',
+        text
+            ? `writing to Google Drive is not allowed in this run (${luecke!.grund}): ${text}${pfad}`
+            : 'writing to Google Drive is not allowed in this run. The owner of the Google connection must set the write level in "Keys & connections" ' +
+                  '("nur_ich": own runs in own kennels; "auch_andere": visitors too, only in kennels with "visitors may write"), and the runner or owner must be connected.',
+    );
+    return luecke ? Object.assign(fehler, { grund: luecke.grund }) : fehler;
 }
 
 /** Pact-Form oder Datei-Form → Name, Typ, Inhalt (Bytes oder Text). */
@@ -147,9 +176,12 @@ function dateiAus(eingabe: unknown): { name: string; mimeType: string; inhalt: U
             throw new DriveAblageFehler('eingabe_ungueltig', 'inhalt must be a string (text, or base64 with kodierung "base64").');
         const kodierung = e.kodierung ?? 'utf8';
         if (kodierung === 'base64') {
-            const sauber = e.inhalt.replace(/\s+/g, '');
-            if (!/^[A-Za-z0-9+/_-]*={0,2}$/.test(sauber)) throw new DriveAblageFehler('eingabe_ungueltig', 'inhalt is not base64.');
-            inhalt = new Uint8Array(Buffer.from(sauber.replace(/-/g, '+').replace(/_/g, '/'), 'base64'));
+            // Zu gross schon am Text erkennbar (4 Zeichen → hoechstens 3 Bytes): dann wird gar nicht erst dekodiert.
+            if (Math.floor((e.inhalt.length * 3) / 4) > DATEI_AUSGABE_MAX_BYTES + 3 * 1024 * 1024)
+                throw new DriveAblageFehler('zu_gross', `the file is larger than ${DATEI_AUSGABE_MAX_BYTES} bytes.`);
+            const bytes = base64Bytes(e.inhalt);
+            if (!bytes) throw new DriveAblageFehler('eingabe_ungueltig', 'inhalt is not base64.');
+            inhalt = bytes;
         } else if (kodierung === 'utf8') {
             inhalt = e.inhalt;
         } else {

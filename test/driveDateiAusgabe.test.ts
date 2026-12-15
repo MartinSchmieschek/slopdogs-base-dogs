@@ -57,6 +57,7 @@ interface Aufrufe {
     verbindung: number;
     freigabe: number;
     ablage: number;
+    gemeldet: string[];
 }
 
 /** Ein Lauf-Kontext in der Form von core 0.3.7. */
@@ -69,7 +70,7 @@ function laufKontext(
         ablage?: DriveKennelAblage | null;
     } = {},
 ) {
-    const aufrufe: Aufrufe = { verbindung: 0, freigabe: 0, ablage: 0 };
+    const aufrufe: Aufrufe = { verbindung: 0, freigabe: 0, ablage: 0, gemeldet: [] };
     const nutzerId = opts.nutzerId === undefined ? 'alice' : opts.nutzerId;
     const query = opts.query ?? {};
     const kontext = {
@@ -89,6 +90,9 @@ function laufKontext(
             aufrufe.ablage++;
             return opts.ablage ?? null;
         },
+        driveDateiMelden: async (id: string) => {
+            aufrufe.gemeldet.push(id);
+        },
     };
     return { kontext, aufrufe };
 }
@@ -107,6 +111,18 @@ async function lies(res: Response): Promise<number[]> {
 const SIGNAL = new AbortController().signal;
 
 // ------------------------------------------------------------------ Link-Parser
+
+async function stromBytes(strom: ReadableStream<Uint8Array>): Promise<Uint8Array> {
+    const teile: Uint8Array[] = [];
+    for await (const teil of strom as unknown as AsyncIterable<Uint8Array>) teile.push(teil);
+    const out = new Uint8Array(teile.reduce((n, t) => n + t.byteLength, 0));
+    let pos = 0;
+    for (const t of teile) {
+        out.set(t, pos);
+        pos += t.byteLength;
+    }
+    return out;
+}
 
 test('Link: die vier Formen von Google Drive → Drive-ID', () => {
     for (const link of [
@@ -245,8 +261,9 @@ test('datei Altbestand: nur der Besitzer laedt ganz ueber seine Verbindung; frem
     const besitzer = laufKontext({ nutzerId: 'alice', query: { datei: PUB }, freigaben: [zeile], drive });
     const aus = await liefereDatei(besitzer.kontext, { fetch: drive.oeffentlichFetch });
     assert.equal(aus.mimeType, 'application/pdf', 'Typ aus der Tabelle');
-    assert.ok(aus.inhalt instanceof Uint8Array);
-    assert.deepEqual([...(aus.inhalt as Uint8Array)], [...inhalt]);
+    // 0.4.0 (OOM): als Strom, nie ganz im Speicher des Dogs.
+    assert.ok(aus.inhalt instanceof ReadableStream, 'Altbestand kommt als Strom');
+    assert.deepEqual([...(await stromBytes(aus.inhalt as ReadableStream<Uint8Array>))], [...inhalt]);
     assert.equal(aus.groesse, 300);
     assert.equal(besitzer.aufrufe.verbindung, 1);
     assert.equal(drive.oeffentlichCalls.length, 0);
@@ -299,8 +316,9 @@ test('datei Altbestand: Gesamtfrist bricht einen haengenden Download ab — Sign
     assert.equal(inhaltSignal!.aborted, true, 'nach der Frist abgebrochen');
     assert.ok(Date.now() - start1 < 5_000, 'bricht nach der Frist ab, nicht nach Stunden');
 
-    // 2) Die Kopfzeilen kommen, der Body stockt nach dem ersten Stueck und kennt das Signal nicht: leseBegrenzt bricht
-    // ihn selbst ab, nie wird ein abgeschnittener Inhalt geliefert.
+    // 2) Die Kopfzeilen kommen, der Body stockt nach dem ersten Stueck: der Dog gibt den Strom weiter (0.4.0, nie ganz im
+    // Speicher), die Frist gilt nur bis zu den Kopfzeilen und bricht den Rumpf danach nicht ab — Leerlauf und Gesamtfrist
+    // des Stroms traegt der Server. Wird der Strom nicht ausgeliefert, bricht cancel() den Abruf ab.
     let abgebrochen = false;
     const stockt = {
         fetch: (url: string, init: RequestInit = {}): Promise<Response> => {
@@ -317,8 +335,14 @@ test('datei Altbestand: Gesamtfrist bricht einen haengenden Download ab — Sign
         },
     } as unknown as FakeDrive;
     const k2 = laufKontext({ nutzerId: 'alice', query: { datei: PUB }, freigaben: [zeile], drive: stockt });
-    await assert.rejects(liefereDatei(k2.kontext, { altbestandFristMs: 50 }), (e) => istAusgabeFehler(e, 'nicht_erreichbar', 503));
-    assert.equal(abgebrochen, true, 'der Body ist abgebrochen');
+    const strom = (await liefereDatei(k2.kontext, { altbestandFristMs: 50 })).inhalt as ReadableStream<Uint8Array>;
+    assert.ok(strom instanceof ReadableStream);
+    await new Promise((r) => setTimeout(r, 120));
+    const leser = strom.getReader();
+    const erstes = await leser.read();
+    assert.equal(erstes.value?.byteLength, 10, 'nach Ablauf der Frist noch lesbar');
+    await leser.cancel();
+    assert.equal(abgebrochen, true, 'cancel() bricht den Abruf ab');
 
     // 3) Ohne Stoerung laedt derselbe Weg innerhalb der Frist ganz.
     const k3 = laufKontext({ nutzerId: 'alice', query: { datei: PUB }, freigaben: [zeile], drive });
@@ -379,6 +403,8 @@ test('link: der Lauf laedt nichts; Name/Typ kommen mit der Antwort (kopfAusQuell
     assert.equal(aufrufe.verbindung, 0);
     assert.equal(aufrufe.freigabe, 0);
     assert.equal(drive.calls.length, vorher);
+    // Teil 8: die Drive-ID wird dem Server gemeldet (Grenzen des Besitzers), genau einmal, vor dem Laden.
+    assert.deepEqual(aufrufe.gemeldet, [d.id]);
     for (const c of drive.oeffentlichCalls) {
         assert.equal(c.init.credentials, 'omit');
         assert.equal(c.init.redirect, 'manual');

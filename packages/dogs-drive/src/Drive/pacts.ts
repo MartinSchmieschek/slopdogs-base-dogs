@@ -14,6 +14,11 @@ export interface DriveDateienQuery {
     inhalt?: string;
     /** Seiten-Token der Liste (`naechsteSeite` aus der vorigen Antwort). */
     seite?: string;
+    /**
+     * `kennel` (0.4.0, Teil 5): nur der Ordner dieses Kennels im Drive des Kennel-Besitzers (`SlopDogs/<kennel>`), auch fuer
+     * Editoren und gemischte Kennels. Ohne: das eigene Drive des Ausfuehrenden; fehlt es, ersatzweise der Kennel-Ordner.
+     */
+    bereich?: string;
 }
 
 export const DriveDateienQueryPact = createPact<DriveDateienQuery>('DriveDateienQueryProvider', { fromSourceType: 'DriveDateienQuery' });

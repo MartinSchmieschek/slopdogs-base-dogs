@@ -14,7 +14,7 @@
  */
 
 import { Dog, IHuntingSeason, type ICacheHandler, type ICacheable, type IHuntingDog } from '@martinschmieschek/slopdogs-core';
-import type { DriveGoogleAnmeldung, DriveLaufKontext } from './laufKontext';
+import type { DriveGoogleAnmeldung, DriveLaufKontext, DriveLuecke, DriveVerbindung } from './laufKontext';
 import { DriveClient } from './DriveClient';
 import { DriveFehler } from './driveTypes';
 import { DRIVE_DATEI_DIENST, type DriveDateiDienst } from './dateiDienst';
@@ -54,7 +54,7 @@ export class DriveDateienRetriever extends Dog<DriveDateienErgebnis> implements 
     static readonly dateiDienst: DriveDateiDienst = DRIVE_DATEI_DIENST;
 
     /**
-     * Plugin `dateien` (core 0.3.7, Teil 7.8): MCP-Werkzeuge `dateien_*`, REST unter `/api/dateien`, Kurzweg `/f/`,
+     * Plugin `dateien` (core 0.3.7, Teil 7.8): MCP-Werkzeuge `dateien_*`, REST unter `/api/dateien`,
      * System-Kennel `datei`, Kennel-Ablage. Der Server registriert es nur, wenn dieser Dog in der Config steht.
      * Aeltere Server lesen weiter `dateiDienst`.
      */
@@ -71,7 +71,15 @@ export class DriveDateienRetriever extends Dog<DriveDateienErgebnis> implements 
         'Datei freigeben (oder gleich oeffentlich hochladen: freigeben:true) und die oeffentliche Adresse (`oeffentlich`, Form https://…/k/datei?datei=<id>) als ' +
         '<img src>, Audio- oder Modell-URL verwenden — sie gilt auch anonym. Oeffentliche Dateien bleiben erreichbar, auch wenn die ' +
         'Google-Verbindung ablaeuft (Testmodus: nach 7 Tagen); Hochladen, Loeschen und Freigeben brauchen die Verbindung weiter. ' +
-        'Ohne Verbindung liefert der Dog `verbunden: false` mit `grund` und `verbindenPfad`; die Seite muss das zeigen koennen.';
+        'Ohne Verbindung liefert der Dog `verbunden: false` mit `grund` und `hinweis`; die Seite muss das zeigen koennen. Gruende: anonym, ' +
+        'nicht_verbunden / verbindung_ungueltig / rechte_fehlen (nur dann `verbindenPfad`: mit Google (neu) verbinden), nicht_bestaetigt ' +
+        '(eigener Kennel, aber Kennel oder eigene Dogs nicht als eigene bestaetigt — `bestaetigenPfad` auf die Kennel-Einstellungen, oder MCP ' +
+        'update_kennel { besitzBestaetigen: true }), fremde_dogs (Dogs aus fremder Hand im Kennel) und fremder_kennel — bei den letzten drei hilft Verbinden nicht, ' +
+        'zeige dann keinen Verbinden-Knopf. ' +
+        'Kennel-Ordner (Teil 5): der Besitzer legt Dateien per dateien_ablegen/dateien_hochladen_adresse mit kennel:<id> in SlopDogs/<kennel> seines Drives. ' +
+        'Im Lauf dieses Kennels liest der Dog diesen Ordner auch fuer Editoren und in gemischten Kennels (nur lesen, nur dieser Ordner, Antwort bereich:"kennel") — ' +
+        'ersatzweise, wenn es die volle Verbindung nicht gibt, oder ausdruecklich mit bereich=kennel. Fuer eine Kennel-Seite, die fuer Besitzer und Editoren gleich ' +
+        'aussehen soll: immer bereich=kennel.';
 
     private cacheHandler?: ICacheHandler;
     private kontext?: DriveLaufKontext;
@@ -94,8 +102,11 @@ export class DriveDateienRetriever extends Dog<DriveDateienErgebnis> implements 
             'Read-only in a kennel run: without query the list (name, mimeType, size, modified, public address if shared, newest first, ' +
             'page via seite); with datei=<driveId> the metadata of that file; with inhalt=text also its text (text-like types up to 1 MB). ' +
             'Writing, deleting and sharing are not possible here — use the MCP tools dateien_ablegen, dateien_freigeben, dateien_loeschen. ' +
-            'Needs the runner\'s own Google connection (account page "Keys & connections"); anonymous runs, foreign kennels and expired ' +
-            'connections answer verbunden:false with grund and verbindenPfad instead of failing. Results are personal and never shared.'
+            'Needs the runner\'s own Google connection (account page "Keys & connections"); without it the dog answers verbunden:false with grund ' +
+            '(anonym, nicht_verbunden, verbindung_ungueltig, rechte_fehlen, nicht_bestaetigt, fremde_dogs, fremder_kennel) and hinweis instead of failing — ' +
+            'verbindenPfad only where connecting helps, bestaetigenPfad for an unconfirmed own kennel. ' +
+            "bereich=kennel reads only this kennel's folder SlopDogs/<kennel> in the kennel owner's Drive (read-only, also for editors and mixed kennels; " +
+            'used as fallback when there is no full connection; answer bereich:"kennel"). Results are personal and never shared.'
         );
     }
     get icon(): string | undefined {
@@ -123,20 +134,32 @@ export async function leseDrive(
 ): Promise<DriveDateienErgebnis> {
     if (!kontext) return nichtVerbunden('kein_kontext');
     if (kontext.anonym) return nichtVerbunden('anonym');
-    let verbindung;
-    try {
-        verbindung = await kontext.verbindung('google');
-    } catch (err) {
-        return nichtVerbunden(fehlerGrund(err) === 'verbindung_ungueltig' ? 'verbindung_ungueltig' : 'nicht_verbunden');
+    let verbindung: DriveVerbindung | null = null;
+    let bereich: DriveVerbunden['bereich'] = 'drive';
+    if (params.bereich !== 'kennel') {
+        try {
+            verbindung = await kontext.verbindung('google');
+        } catch (err) {
+            return nichtVerbunden(fehlerGrund(err) === 'verbindung_ungueltig' ? 'verbindung_ungueltig' : 'nicht_verbunden');
+        }
     }
-    if (!verbindung) return nichtVerbunden('nicht_verbunden');
-    const client = new DriveClient((url, init) => verbindung.fetch(url, init));
+    if (!verbindung) {
+        // Teil 5: der Kennel-Ordner ueber die vom Server beschraenkte Lese-Verbindung — auch ersatzweise, wenn es die volle
+        // Verbindung nicht gibt (Editor, gemischter Kennel). Der Server baut jede Drive-Anfrage dieser Verbindung selbst.
+        verbindung = await kennelVerbindung(kontext);
+        bereich = 'kennel';
+    }
+    if (!verbindung) return ohneVerbindung(kontext);
+    const v = verbindung;
+    const client = new DriveClient((url, init) => v.fetch(url, init));
+    const ordner = bereich === 'kennel' ? `${DriveClient.ORDNER_NAME}/<kennel>` : DriveClient.ORDNER_NAME;
     try {
-        if (params.datei) return await leseDatei(client, params, cache);
-        const liste = await gecacht(cache, `drive:liste:${params.seite ?? ''}`, () => client.liste({ seite: params.seite }));
+        if (params.datei) return await leseDatei(client, params, bereich, ordner, cache);
+        const liste = await gecacht(cache, `drive:${bereich}:liste:${params.seite ?? ''}`, () => client.liste({ seite: params.seite }));
         const ergebnis: DriveVerbunden = {
             verbunden: true,
-            ordner: DriveClient.ORDNER_NAME,
+            ordner,
+            bereich,
             dateien: liste.dateien,
             naechsteSeite: liste.naechsteSeite,
         };
@@ -144,20 +167,59 @@ export async function leseDrive(
     } catch (err) {
         const grund = fehlerGrund(err);
         if (grund === 'verbindung_ungueltig' || grund === 'nicht_verbunden') return nichtVerbunden(grund);
-        if (err instanceof DriveFehler)
-            return { verbunden: true, ordner: DriveClient.ORDNER_NAME, fehler: { code: err.code, meldung: err.message } };
+        if (err instanceof DriveFehler) return { verbunden: true, ordner, bereich, fehler: { code: err.code, meldung: err.message } };
+        // Codes der Server-Verbindung (z. B. Kennel-Ordner: tageslimit_besitzer, kennel_ordner_abgelehnt) bleiben erkennbar;
+        // ihr Text nicht (er koennte Server-Interna tragen).
+        if (grund !== 'drive_fehler')
+            return {
+                verbunden: true,
+                ordner,
+                bereich,
+                fehler: { code: grund, meldung: VERBINDUNGS_MELDUNG[grund] ?? 'Drive ist gerade nicht lesbar.' },
+            };
         return {
             verbunden: true,
-            ordner: DriveClient.ORDNER_NAME,
+            ordner,
+            bereich,
             fehler: { code: 'drive_fehler', meldung: 'Drive ist gerade nicht lesbar.' },
         };
     }
 }
 
-async function leseDatei(client: DriveClient, params: DriveParams, cache?: ICacheHandler): Promise<DriveVerbunden> {
+/** Die Kennel-Ordner-Verbindung (core 0.3.8); null bei aelterem Server, ohne Recht oder bei einem Fehler. */
+async function kennelVerbindung(kontext: DriveLaufKontext): Promise<DriveVerbindung | null> {
+    try {
+        return (await kontext.kennelVerbindung?.('google')) ?? null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Keine Verbindung: der Grund kommt vom Server (core 0.3.8, `verbindungsLuecke`). Ein aelterer Server nennt keinen —
+ * dann der alte, allgemeine Hinweis unter `nicht_verbunden`. Ein Fehler beim Fragen aendert nichts am Ergebnis.
+ */
+async function ohneVerbindung(kontext: DriveLaufKontext): Promise<DriveNichtVerbunden> {
+    let luecke: DriveLuecke | null = null;
+    try {
+        luecke = (await kontext.verbindungsLuecke?.('google')) ?? null;
+    } catch {
+        luecke = null;
+    }
+    if (!luecke || luecke.grund === 'schreiben_aus') return nichtVerbunden('unbekannt');
+    return nichtVerbunden(luecke.grund, luecke.bestaetigenPfad);
+}
+
+async function leseDatei(
+    client: DriveClient,
+    params: DriveParams,
+    bereich: DriveVerbunden['bereich'],
+    ordner: string,
+    cache?: ICacheHandler,
+): Promise<DriveVerbunden> {
     const id = params.datei!;
-    const datei = await gecacht(cache, `drive:datei:${id}`, () => client.metadaten(id));
-    const ergebnis: DriveVerbunden = { verbunden: true, ordner: DriveClient.ORDNER_NAME, datei };
+    const datei = await gecacht(cache, `drive:${bereich}:datei:${id}`, () => client.metadaten(id));
+    const ergebnis: DriveVerbunden = { verbunden: true, ordner, bereich, datei };
     if (params.inhalt !== 'text') return ergebnis;
     if (!TEXT_TYPEN.test(datei.mimeType)) {
         return { ...ergebnis, fehler: { code: 'kein_text', meldung: `Nur Textdateien werden gelesen (Typ: ${datei.mimeType}).` } };
@@ -165,7 +227,7 @@ async function leseDatei(client: DriveClient, params: DriveParams, cache?: ICach
     if (datei.groesse === null || datei.groesse > DRIVE_TEXT_MAX_BYTES) {
         return { ...ergebnis, fehler: { code: 'zu_gross', meldung: `Text wird nur bis ${DRIVE_TEXT_MAX_BYTES} Bytes gelesen.` } };
     }
-    const schluessel = `drive:text:${id}:${datei.md5 ?? datei.version ?? ''}`;
+    const schluessel = `drive:${bereich}:text:${id}:${datei.md5 ?? datei.version ?? ''}`;
     const { text } = await gecacht(cache, schluessel, () => client.text(id, DRIVE_TEXT_MAX_BYTES));
     return { ...ergebnis, text };
 }
@@ -180,18 +242,46 @@ async function gecacht<T>(cache: ICacheHandler | undefined, key: string, laden: 
     return frisch;
 }
 
-function nichtVerbunden(grund: DriveNichtVerbunden['grund']): DriveNichtVerbunden {
-    const hinweise: Record<DriveNichtVerbunden['grund'], string> = {
-        kein_kontext: 'Dieser Server gibt Base-Dogs keinen Lauf-Kontext (core vor 0.3.4).',
-        anonym: 'Nicht angemeldet: Drive-Dateien gibt es nur fuer den angemeldeten Nutzer. Oeffentliche Dateien laufen ueber ihre oeffentliche Adresse (/k/datei?datei=…).',
-        nicht_verbunden:
-            'Keine Google-Verbindung in diesem Lauf: nicht verbunden, Recht drive.file fehlt, oder der Kennel enthaelt Dogs, die nicht von dir stammen.',
-        verbindung_ungueltig: 'Google nimmt die Verbindung nicht mehr an (abgelaufen oder widerrufen) — bitte neu verbinden.',
+/** Die Gruende, bei denen (Neu-)Verbinden hilft — nur dann gibt es `verbindenPfad`. */
+const VERBINDEN_HILFT: ReadonlySet<DriveNichtVerbunden['grund']> = new Set(['nicht_verbunden', 'verbindung_ungueltig', 'rechte_fehlen']);
+
+const HINWEISE: Record<DriveNichtVerbunden['grund'] | 'unbekannt', string> = {
+    kein_kontext: 'Dieser Server gibt Base-Dogs keinen Lauf-Kontext (core vor 0.3.4).',
+    anonym: 'Nicht angemeldet: Drive-Dateien gibt es nur fuer den angemeldeten Nutzer. Oeffentliche Dateien laufen ueber ihre oeffentliche Adresse (/k/datei?datei=…).',
+    nicht_verbunden: 'Du hast keine Google-Verbindung — verbinde Google unter „Keys & connections“.',
+    verbindung_ungueltig: 'Google nimmt die Verbindung nicht mehr an (abgelaufen oder widerrufen) — bitte neu verbinden.',
+    rechte_fehlen: 'Deiner Google-Verbindung fehlt das Recht drive.file — bitte neu verbinden und alle Haken setzen.',
+    nicht_bestaetigt:
+        'Deine Google-Verbindung gibt es in diesem Kennel erst, wenn du ihn (und deine Dogs darin) als eigene bestaetigst: in den Kennel-Einstellungen oder per MCP update_kennel { besitzBestaetigen: true } (vorher { besitzVorschau: true } zeigt, was bestaetigt wird). ' +
+        'Neu verbinden hilft hier nicht. Eingefrorene Dogs und Pins auf alte Versionen nimmt das Bestaetigen nicht an — auftauen bzw. neu pinnen.',
+    fremde_dogs:
+        'Dieser Kennel enthaelt Dogs, die nicht aus deiner Hand stammen (anderer Besitzer, Editoren, unbestaetigt). Deine Google-Verbindung gibt es nur, wenn alle eigenen Dogs im Kennel von dir sind — Verbinden hilft hier nicht.',
+    fremder_kennel:
+        'Dieser Kennel gehoert nicht dir: Drive-Dateien liest der Dog nur in eigenen Kennels. Oeffentliche Dateien laufen ueber /k/datei?datei=….',
+    nicht_verfuegbar: 'Google-Verbindungen sind auf diesem Server gerade nicht verfuegbar.',
+    unbekannt:
+        'Keine Google-Verbindung in diesem Lauf: nicht verbunden, Recht drive.file fehlt, oder der Kennel enthaelt Dogs, die nicht von dir stammen.',
+};
+
+/** `unbekannt` = ein aelterer Server ohne Grund: der alte Hinweis unter `nicht_verbunden`, mit Verbinden-Pfad wie bisher. */
+function nichtVerbunden(grund: DriveNichtVerbunden['grund'] | 'unbekannt', bestaetigenPfad?: string): DriveNichtVerbunden {
+    const sichtbar: DriveNichtVerbunden['grund'] = grund === 'unbekannt' ? 'nicht_verbunden' : grund;
+    return {
+        verbunden: false,
+        grund: sichtbar,
+        hinweis: HINWEISE[grund],
+        ...(VERBINDEN_HILFT.has(sichtbar) ? { verbindenPfad: DRIVE_VERBINDEN_PFAD } : {}),
+        ...(sichtbar === 'nicht_bestaetigt' && bestaetigenPfad ? { bestaetigenPfad } : {}),
     };
-    return { verbunden: false, grund, hinweis: hinweise[grund], verbindenPfad: DRIVE_VERBINDEN_PFAD };
 }
 
 /** Der Code eines Fehlers der Verbindung oder von Drive, ohne Text zu uebernehmen. */
+const VERBINDUNGS_MELDUNG: Record<string, string> = {
+    tageslimit_besitzer: 'Das Tageslimit des Besitzers fuer Downloads ist erreicht — wieder ab Mitternacht (Europe/Berlin).',
+    zu_gross: 'Die Datei ist groesser, als der Besitzer erlaubt.',
+    kennel_ordner_abgelehnt: 'Diese Anfrage ist ueber den Kennel-Ordner nicht erlaubt.',
+};
+
 function fehlerGrund(err: unknown): string {
     const code = (err as { code?: unknown } | null)?.code;
     if (code === 'verbindung_ungueltig') return 'verbindung_ungueltig';

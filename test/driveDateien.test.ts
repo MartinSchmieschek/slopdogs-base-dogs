@@ -17,7 +17,9 @@ import {
     DriveFehler,
     DriveQueryError,
     leseDrive,
+    oeffentlicheAdresse,
     parseDriveQuery,
+    setzeOeffentlicheBasis,
     type DriveNichtVerbunden,
     type DriveVerbunden,
 } from '@martinschmieschek/slopdogs-dogs-drive';
@@ -25,7 +27,7 @@ import { FakeDrive, concat } from './support/fakeDrive';
 import { MemoryCacheHandler } from './support/openMeteoKit';
 
 const KIB = 1024;
-const BASE = 'https://slopdogs.example/f/';
+const BASE = 'https://slopdogs.example/k/datei?datei=';
 const PUBLIC_ID = 'AbCdEfGhIjKlMnOpQrStUv';
 
 function bytes(n: number, seed = 7): Uint8Array {
@@ -91,6 +93,35 @@ test('Liste: nur Dateien mit Marker im Ordner, ohne Papierkorb; oeffentliche Adr
     await client.setzeFreigabe(a.id, null);
     assert.equal((await client.metadaten(a.id)).oeffentlich, null);
     await assert.rejects(client.setzeFreigabe(a.id, 'https://x/f/kurz'), (e: DriveFehler) => e.code === 'ungueltig');
+    // 0.4.0: die alte Form wird nicht mehr geschrieben ...
+    await assert.rejects(client.setzeFreigabe(a.id, 'https://slopdogs.example/f/' + PUBLIC_ID), (e: DriveFehler) => e.code === 'ungueltig');
+    // ... und eine gespeicherte alte Adresse nie gezeigt: aus ihr wird die neue Form gebaut (Ursprung + ID).
+    drive.files.get(a.id)!.appProperties.slopdogsOeffentlich = 'https://slopdogs.example/f/' + PUBLIC_ID;
+    assert.equal((await client.metadaten(a.id)).oeffentlich, BASE + PUBLIC_ID);
+    drive.files.get(a.id)!.appProperties.slopdogsOeffentlich = 'https://slopdogs.example/f/' + PUBLIC_ID + 'x';
+    assert.equal((await client.metadaten(a.id)).oeffentlich, null, 'unbekannte Form: keine Adresse');
+});
+
+test('Oeffentliche Adresse 0.4.0: mit der Basis des Hosts gebaut, ersatzweise mit dem gespeicherten Ursprung', async () => {
+    const drive = new FakeDrive();
+    const client = new DriveClient(drive.fetch);
+    const a = await client.ladeHoch({ name: 'b.png', mimeType: 'image/png' }, bytes(10));
+    drive.files.get(a.id)!.appProperties.slopdogsOeffentlich = 'https://alt.example/f/' + PUBLIC_ID;
+    setzeOeffentlicheBasis(() => 'https://neu.example');
+    try {
+        assert.equal((await client.metadaten(a.id)).oeffentlich, 'https://neu.example/k/datei?datei=' + PUBLIC_ID);
+        setzeOeffentlicheBasis(() => 'https://neu.example/');
+        assert.equal((await client.metadaten(a.id)).oeffentlich, 'https://neu.example/k/datei?datei=' + PUBLIC_ID, 'Schraegstrich am Ende');
+        setzeOeffentlicheBasis(() => 'https://neu.example/pfad');
+        assert.equal(
+            (await client.metadaten(a.id)).oeffentlich,
+            'https://alt.example/k/datei?datei=' + PUBLIC_ID,
+            'kaputte Basis: Ursprung',
+        );
+    } finally {
+        setzeOeffentlicheBasis(null);
+    }
+    assert.equal(oeffentlicheAdresse('zu-kurz', 'https://x.example'), null);
 });
 
 test('Liste blaettert mit naechsteSeite', async () => {
@@ -285,7 +316,8 @@ test('Dog ohne Verbindung: kein Kontext, anonym, nicht verbunden, abgelaufen —
         const r = (await leseDrive(k, parseDriveQuery({}))) as DriveNichtVerbunden;
         assert.equal(r.verbunden, false);
         assert.equal(r.grund, grund);
-        assert.equal(r.verbindenPfad, '/auth/verbinden/google');
+        // 0.4.0: der Verbinden-Pfad nur, wo Verbinden hilft — nie anonym oder ohne Kontext.
+        assert.equal(r.verbindenPfad, grund === 'anonym' || grund === 'kein_kontext' ? undefined : '/auth/verbinden/google');
     }
     const abgelaufen = new FakeDrive();
     abgelaufen.failWith = 401;
@@ -326,12 +358,14 @@ test('Dog liest nur: Liste, Metadaten, Text bis 1 MB — jeder Aufruf an Drive i
 });
 
 test('Abfrage: nur datei, inhalt=text, seite — Schreib-Parameter gibt es nicht', () => {
-    assert.deepEqual(parseDriveQuery({}), { datei: null, inhalt: null, seite: null });
+    assert.deepEqual(parseDriveQuery({}), { datei: null, inhalt: null, seite: null, bereich: null });
+    assert.equal(parseDriveQuery({ bereich: 'Kennel' }).bereich, 'kennel');
+    assert.throws(() => parseDriveQuery({ bereich: 'alles' }), DriveQueryError);
     assert.throws(() => parseDriveQuery({ datei: '../etc' }), DriveQueryError);
     assert.throws(() => parseDriveQuery({ inhalt: 'text' }), DriveQueryError);
     assert.throws(() => parseDriveQuery({ datei: 'abcdefghijkl', inhalt: 'loeschen' }), DriveQueryError);
     const mitMuell = parseDriveQuery({ aktion: 'loeschen', freigeben: 'ja' } as unknown as Record<string, string>);
-    assert.deepEqual(mitMuell, { datei: null, inhalt: null, seite: null });
+    assert.deepEqual(mitMuell, { datei: null, inhalt: null, seite: null, bereich: null });
 });
 
 test('Grosse Datei aus Teilen: hoechstens ein Stueck im Puffer (Zusammensetzen korrekt ueber Teilgrenzen)', async () => {

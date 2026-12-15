@@ -6,7 +6,7 @@
  * Teile, eine Quelle:
  *   - DriveClient: Drive v3 ueber eine `fetch`-artige Verbindung, ohne Token; dazu der oeffentliche Weg ohne Verbindung.
  *   - DriveDateienRetriever: der Base-Dog, im Kennel-Lauf nur lesend. Traegt `static plugin` (Plugin `dateien`, 0.3.0):
- *     MCP-Werkzeuge, REST `/api/dateien`, Kurzweg `/f/`, System-Kennel `datei`, Kennel-Ablage.
+ *     MCP-Werkzeuge, REST `/api/dateien`, System-Kennel `datei`, Kennel-Ablage.
  *   - DriveDateiAusgabeRetriever: liefert eine Datei aus (`?datei=<publicId>` oder `?link=<Drive-Link>`).
  *   - DriveAblageRetriever: legt eine Datei aus einem Kennel-Lauf in `SlopDogs/<kennel>` ab.
  */

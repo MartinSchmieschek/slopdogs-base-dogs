@@ -182,6 +182,43 @@ export class DateienDienst {
         this.tokens = new HochladeTokens(() => host.now());
     }
 
+    /**
+     * Die groesste Datei fuer das Drive dieses Nutzers (0.4.0): seine Einstellung ueber den Host (core 0.3.8
+     * `dateiGrenzen`), hoechstens `maxBytes`. Ein aelterer Host ohne die Methode: `maxBytes`. Kann der Host die Grenze
+     * nicht lesen, wird nichts hochgeladen (503) — lieber kein Upload als einer ueber der eingestellten Grenze.
+     */
+    async maxBytesFuer(userId: string): Promise<number> {
+        const grenzen = this.host.dateiGrenzen;
+        if (typeof grenzen !== 'function') return this.maxBytes;
+        let n: unknown;
+        try {
+            n = (await grenzen.call(this.host, userId))?.maxDateiBytes;
+        } catch {
+            throw new DateiFehler('grenzen_unbekannt', 'Die Datei-Grenzen sind gerade nicht lesbar — bitte gleich noch einmal.', 503);
+        }
+        return typeof n === 'number' && Number.isSafeInteger(n) && n > 0 ? Math.min(n, this.maxBytes) : this.maxBytes;
+    }
+
+    /**
+     * Teil 5: das Kennel-Ziel eines Uploads — nur der Besitzer des Kennels legt in dessen Ordner ab (Host, core 0.3.8
+     * `istKennelBesitzer`). Ohne Angabe null; ein Host ohne die Methode kennt keine Kennel-Ablage (501).
+     */
+    async kennelZiel(userId: string, kennel: unknown): Promise<string | null> {
+        if (kennel === undefined || kennel === null || kennel === '') return null;
+        const kennelId = this.pruefe(() => DriveClient.pruefeKennelId(kennel));
+        const istBesitzer = this.host.istKennelBesitzer;
+        if (typeof istBesitzer !== 'function')
+            throw new DateiFehler('kennel_ablage_fehlt', 'Dieser Server kennt keine Kennel-Ordner (core 0.3.8 fehlt).', 501);
+        let ja = false;
+        try {
+            ja = (await istBesitzer.call(this.host, userId, kennelId)) === true;
+        } catch {
+            ja = false;
+        }
+        if (!ja) throw new DateiFehler('nicht_besitzer', 'In den Ordner eines Kennels legt nur sein Besitzer ab.', 403);
+        return kennelId;
+    }
+
     /** Aus einem beliebigen Fehler einen DateiFehler (mit dem Verbinden-Pfad des Hosts). */
     fehler(err: unknown): DateiFehler {
         return DateiFehler.aus(err, this.host.verbindenPfad);
@@ -205,6 +242,10 @@ export class DateienDienst {
             if (rest <= 0) this.laufendJeNutzer.delete(userId);
             else this.laufendJeNutzer.set(userId, rest);
         };
+    }
+
+    static zuGross(max: number): DateiFehler {
+        return new DateiFehler('zu_gross', `Hoechstens ${max} Bytes je Datei (deine Grenze fuer dein Drive).`, 413);
     }
 
     static zuVieleUploads(): DateiFehler {
@@ -278,24 +319,30 @@ export class DateienDienst {
         }
     }
 
-    async liste(userId: string, seite: string | null = null): Promise<DateiListe> {
+    /**
+     * Die Dateien des Nutzers — mit `kennel` (Teil 5) nur die im Ordner dieses Kennels (`SlopDogs/<kennel>`) seines Drives.
+     * Das ist immer das eigene Drive: ein Editor sieht hier den Ordner nicht, den der Besitzer angelegt hat.
+     */
+    async liste(userId: string, seite: string | null = null, kennel: string | null = null): Promise<DateiListe> {
+        const kennelId = kennel === null ? null : this.pruefe(() => DriveClient.pruefeKennelId(kennel));
         return this.mitDrive(userId, async (client) => {
-            const { dateien, naechsteSeite } = await client.liste({ seite });
+            const { dateien, naechsteSeite } = kennelId ? await client.listeKennel(kennelId, { seite }) : await client.liste({ seite });
             const freigaben = await this.host.freigaben.vonBesitzer(
                 userId,
                 dateien.map((d) => d.id),
             );
             return {
-                ordner: DriveClient.ORDNER_NAME,
+                ordner: kennelId ? `${DriveClient.ORDNER_NAME}/${kennelId}` : DriveClient.ORDNER_NAME,
                 dateien: dateien.map((d) => this.sicht(d, freigaben.get(d.id))),
                 naechsteSeite,
-                maxBytes: this.maxBytes,
+                maxBytes: await this.maxBytesFuer(userId),
             };
         });
     }
 
     /** Ablegen aus dem Speicher (MCP dateien_ablegen): optional ersetzen und gleich freigeben. */
     async ablegen(userId: string, ziel: DriveHochladen & { freigeben?: boolean }, inhalt: Uint8Array): Promise<DateiSicht> {
+        const kennel = await this.kennelZiel(userId, ziel.kennel);
         if (inhalt.byteLength > DateienDienst.ABLEGEN_MAX_BYTES) {
             throw new DateiFehler(
                 'zu_gross',
@@ -303,14 +350,21 @@ export class DateienDienst {
                 413,
             );
         }
+        const max = await this.maxBytesFuer(userId);
+        if (inhalt.byteLength > max) throw DateienDienst.zuGross(max);
         const frei = this.belegePlatz(userId);
         if (!frei) throw DateienDienst.zuVieleUploads();
         try {
             return await this.mitDrive(userId, async (client) => {
                 const datei = await client.ladeHoch(
-                    { name: ziel.name, mimeType: ziel.mimeType, ...(ziel.ersetzeId ? { ersetzeId: ziel.ersetzeId } : {}) },
+                    {
+                        name: ziel.name,
+                        mimeType: ziel.mimeType,
+                        ...(ziel.ersetzeId ? { ersetzeId: ziel.ersetzeId } : {}),
+                        ...(kennel ? { kennel } : {}),
+                    },
                     inhalt,
-                    { maxBytes: this.maxBytes },
+                    { maxBytes: max },
                 );
                 return this.nachUpload(userId, client, datei, ziel.freigeben === true);
             });
@@ -329,11 +383,19 @@ export class DateienDienst {
         quelle: AsyncIterable<Uint8Array>,
         signal?: AbortSignal,
     ): Promise<DateiSicht> {
+        const max = await this.maxBytesFuer(ziel.userId);
+        // Ein Kennel-Ziel gilt nur, solange der Nutzer Besitzer ist (Uebertragung waehrend der 10 Minuten des Tokens).
+        if (ziel.kennel) await this.kennelZiel(ziel.userId, ziel.kennel);
         return this.mitDrive(ziel.userId, async (client) => {
             const datei = await client.ladeHochStrom(
-                { name: ziel.name, mimeType, ...(ziel.ersetzeId ? { ersetzeId: ziel.ersetzeId } : {}) },
+                {
+                    name: ziel.name,
+                    mimeType,
+                    ...(ziel.ersetzeId ? { ersetzeId: ziel.ersetzeId } : {}),
+                    ...(ziel.kennel ? { kennel: ziel.kennel } : {}),
+                },
                 quelle,
-                { maxBytes: this.maxBytes, ...(signal ? { signal } : {}) },
+                { maxBytes: max, ...(signal ? { signal } : {}) },
             );
             return this.nachUpload(ziel.userId, client, datei, ziel.freigeben);
         });
@@ -343,12 +405,16 @@ export class DateienDienst {
      * Eine Einmal-Adresse fuer den Upload. Prueft vorher Name, ersetzen und die Verbindung (ein Token ohne Verbindung
      * nuetzt nichts). 429, wenn schon zu viele offene Tokens.
      */
-    async hochladeAdresse(userId: string, eingabe: { name: unknown; ersetzeId?: unknown; freigeben?: unknown }): Promise<HochladeAdresse> {
+    async hochladeAdresse(
+        userId: string,
+        eingabe: { name: unknown; ersetzeId?: unknown; freigeben?: unknown; kennel?: unknown },
+    ): Promise<HochladeAdresse> {
         const ziel: HochladeZiel = {
             userId,
             name: this.pruefe(() => DriveClient.pruefeName(eingabe.name)),
             ersetzeId: eingabe.ersetzeId ? this.pruefe(() => DriveClient.pruefeId(eingabe.ersetzeId)) : null,
             freigeben: eingabe.freigeben === true,
+            kennel: await this.kennelZiel(userId, eingabe.kennel),
         };
         await this.mitDrive(userId, async (client) => (ziel.ersetzeId ? client.metadaten(ziel.ersetzeId) : null));
         const ausgegeben = this.tokens.ausgeben(ziel);
@@ -359,7 +425,7 @@ export class DateienDienst {
             uploadUrl: this.host.basis() + uploadPfad,
             method: 'PUT',
             expiresAt: new Date(ausgegeben.ablaufMs).toISOString(),
-            maxBytes: this.maxBytes,
+            maxBytes: await this.maxBytesFuer(userId),
         };
     }
 
@@ -564,8 +630,9 @@ export class DateienDienst {
         datei: DriveDatei,
         vorhanden?: DrivePluginFreigabeZeile,
     ): Promise<DrivePluginFreigabeZeile> {
-        if (datei.groesse === null || datei.groesse > this.maxBytes) {
-            throw new DateiFehler('zu_gross', `Freigegeben werden nur Dateien bis ${this.maxBytes} Bytes.`, 413);
+        const max = await this.maxBytesFuer(userId);
+        if (datei.groesse === null || datei.groesse > max) {
+            throw new DateiFehler('zu_gross', `Freigegeben werden nur Dateien bis ${max} Bytes (deine Grenze fuer dein Drive).`, 413);
         }
         const vorher = vorhanden ?? (await this.host.freigaben.vonBesitzer(userId, [datei.id])).get(datei.id);
         try {

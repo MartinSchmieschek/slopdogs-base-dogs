@@ -18,6 +18,8 @@ export interface DriveParams {
     datei: string | null;
     inhalt: 'text' | null;
     seite: string | null;
+    /** `kennel`: nur der Kennel-Ordner; null: das eigene Drive (ersatzweise der Kennel-Ordner). */
+    bereich: 'kennel' | null;
 }
 
 const ID_RX = /^[A-Za-z0-9_-]{10,200}$/;
@@ -39,5 +41,8 @@ export function parseDriveQuery(query: Partial<DriveDateienQuery>): DriveParams 
     if (inhaltRoh !== null && datei === null) throw new DriveQueryError('inhalt=text needs datei=<driveId>');
     const seite = leer(query.seite) ? null : String(query.seite).trim();
     if (seite !== null && !SEITE_RX.test(seite)) throw new DriveQueryError('seite must be the naechsteSeite token of a previous answer');
-    return { datei, inhalt: inhaltRoh === 'text' ? 'text' : null, seite };
+    const bereichRoh = leer(query.bereich) ? null : String(query.bereich).trim().toLowerCase();
+    if (bereichRoh !== null && bereichRoh !== 'kennel')
+        throw new DriveQueryError(`bereich must be "kennel" (got ${JSON.stringify(bereichRoh.slice(0, 40))})`);
+    return { datei, inhalt: inhaltRoh === 'text' ? 'text' : null, seite, bereich: bereichRoh === 'kennel' ? 'kennel' : null };
 }

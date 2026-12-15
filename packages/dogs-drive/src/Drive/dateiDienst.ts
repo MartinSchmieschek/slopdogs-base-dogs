@@ -3,7 +3,7 @@
  *  DATEI-DIENST — was der Server von diesem Paket braucht, ohne es zu importieren
  * =========================================================================
  *
- * Der Server baut die Dateifunktion (/api/dateien, /f/, MCP `dateien_*`) nur, wenn die App-Config diesen Base-Dog
+ * Der Server baut die Dateifunktion (/api/dateien, /k/datei, MCP `dateien_*`) nur, wenn die App-Config diesen Base-Dog
  * laedt. Er importiert dogs-drive deshalb nie selbst, sondern findet den Dienst an der Dog-Klasse:
  * `DriveDateienRetriever.dateiDienst`. Fehlt der Dog in der Config, wird das Paket gar nicht geladen.
  * Typen darf der Server per `import type` nehmen (sie fallen beim Uebersetzen weg).
