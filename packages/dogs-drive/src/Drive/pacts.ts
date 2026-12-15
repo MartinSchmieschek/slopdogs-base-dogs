@@ -17,3 +17,19 @@ export interface DriveDateienQuery {
 }
 
 export const DriveDateienQueryPact = createPact<DriveDateienQuery>('DriveDateienQueryProvider', { fromSourceType: 'DriveDateienQuery' });
+
+/**
+ * Was `DriveAblageRetriever` ablegt (Teil 7.9): Name, Typ und Inhalt — Text (utf8, Standard) oder Base64. Ein Dog, der
+ * den Pact erfuellt, darf statt dessen auch eine Datei liefern (`{ art: 'datei', name, mimeType, inhalt | bytes }`).
+ */
+export interface DriveAblageEingabe {
+    /** Dateiname im Kennel-Ordner; eine Ablage gleichen Namens dort wird ueberschrieben. */
+    name: string;
+    /** Typ, z. B. `text/csv`, `application/json`, `image/png`. */
+    mimeType: string;
+    /** Der Inhalt als Text (utf8) oder als Base64 (`kodierung: 'base64'`). */
+    inhalt: string;
+    kodierung?: 'utf8' | 'base64';
+}
+
+export const DriveAblagePact = createPact<DriveAblageEingabe>('DriveAblageInput', { fromSourceType: 'DriveAblageEingabe' });

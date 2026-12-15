@@ -1,7 +1,7 @@
 {
   "name": "@martinschmieschek/slopdogs-dogs-drive",
-  "version": "0.2.0",
-  "description": "Dateien im eigenen Google Drive (Ordner „SlopDogs“, Recht drive.file): Drive-Client ohne Token und ein Base-Dog, der im Kennel-Lauf nur liest",
+  "version": "0.3.0",
+  "description": "Dateien im eigenen Google Drive (Ordner „SlopDogs“, Recht drive.file): Drive-Client ohne Token, ein Base-Dog, der im Kennel-Lauf nur liest, Datei-Ausgabe, Kennel-Ablage und das Plugin `dateien`",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "exports": {
@@ -36,7 +36,7 @@
     "prepare": "node -e \"let p=require('path'),d=process.cwd();while(d!==(d=p.dirname(d)))try{if(require(p.join(d,'package.json')).workspaces)process.exit(0)}catch{}process.exit(1)\" || npm run build"
   },
   "peerDependencies": {
-    "@martinschmieschek/slopdogs-core": "^0.3.0"
+    "@martinschmieschek/slopdogs-core": "^0.3.7"
   },
   "devDependencies": {
     "@martinschmieschek/slopdogs-core": "git+https://github.com/MartinSchmieschek/slopdogs-core.git#v0.3.0",

@@ -20,6 +20,9 @@
  *
  * Dazu ein statischer Weg ohne Verbindung: `ladeOeffentlich` laedt eine in Drive fuer „Jeder mit dem Link“ freigegebene
  * Datei von https://drive.usercontent.google.com (Freigabe setzt `oeffentlichMachen`, nimmt `oeffentlichEntziehen`).
+ *
+ * Kennel-Ablage (0.3.0, Teil 7.9): `schreibeKennelDatei` legt im Unterordner `SlopDogs/<kennelId>` an oder ueberschreibt
+ * dort die gleichnamige Ablage-Datei — nie loeschen, nie freigeben, nie ausserhalb dieses Ordners.
  */
 
 import { randomBytes } from 'node:crypto';
@@ -77,6 +80,31 @@ export interface DriveOeffentlichOptionen {
     kopfFristMs?: number;
 }
 
+/** Eine Datei, die ein Kennel-Lauf in seinen Ordner schreibt. */
+export interface DriveKennelDatei {
+    name: string;
+    mimeType: string;
+    inhalt: Uint8Array;
+}
+
+export interface DriveKennelErgebnis {
+    name: string;
+    groesse: number;
+    /** Eine Ablage-Datei gleichen Namens im Kennel-Ordner wurde ueberschrieben. */
+    ueberschrieben: boolean;
+}
+
+/** Was intern hochgeladen wird: Ziel-Ordner und Marker stehen fest, bevor der Upload beginnt. */
+interface UploadZiel {
+    name: string;
+    mimeType: string;
+    /** Ersetzen: die Drive-ID ist vom Aufrufer schon geprueft (Marker bzw. Kennel-Ordner). */
+    ersetzeId: string | null;
+    /** Neu anlegen: in diesem Ordner (null = Ordner „SlopDogs“) mit diesen appProperties. */
+    elternId?: string | null;
+    appProperties?: Record<string, string>;
+}
+
 export interface DriveClientOptionen {
     /** Die Groesse eines resumable Stuecks; ein Vielfaches von 256 KiB (Drive). Standard 4 MiB. */
     stueckBytes?: number;
@@ -90,6 +118,17 @@ export class DriveClient {
     static readonly ORDNER_MIME = 'application/vnd.google-apps.folder';
     /** Marker an Ordner und Dateien (appProperties sind nur fuer diese App sichtbar). */
     static readonly MARKER = 'slopdogs';
+    /**
+     * Kennel-Ablage: Unterordner `slopdogs=kennel`, Dateien `slopdogs=datei`, beide mit `kennel=<id>`. Ablage-Dateien
+     * sind normale SlopDogs-Dateien: der Besitzer sieht sie in `dateien_liste` und kann sie freigeben oder loeschen
+     * (Void, Teil 7: er soll sehen, was Besucher in sein Drive schreiben). Ueberschrieben wird nur, was `kennel=<id>`
+     * traegt und im Kennel-Ordner liegt — eigene Uploads ohne Kennel nie.
+     */
+    static readonly KENNEL_PROPERTY = 'kennel';
+    static readonly KENNEL_ORDNER_MARKER = 'kennel';
+    static readonly ABLAGE_MARKER = 'datei';
+    /** Kennel-IDs, wie der Server sie vergibt. */
+    static readonly KENNEL_ID_RX = /^[A-Za-z0-9._-]{1,64}$/;
     /** Die oeffentliche Adresse einer freigegebenen Datei — setzt und entfernt nur der Server. */
     static readonly FREIGABE_PROPERTY = 'slopdogsOeffentlich';
     static readonly FELDER = 'id,name,mimeType,size,modifiedTime,createdTime,md5Checksum,version,trashed,appProperties';
@@ -103,7 +142,9 @@ export class DriveClient {
     private static readonly STUECK_BASIS = 256 * 1024;
     private static readonly ID_RX = /^[A-Za-z0-9_-]{10,200}$/;
     private static readonly MIME_RX = /^[a-z0-9][a-z0-9!#$&^_.+-]{0,126}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,126}$/;
-    private static readonly OEFFENTLICH_RX = /^https:\/\/[a-z0-9.-]+(?::\d{1,5})?\/f\/[A-Za-z0-9_-]{22,64}$/;
+    /** Die oeffentliche Adresse: `…/k/datei?datei=<id>` (0.3.0) oder die alte Form `…/f/<id>`. */
+    private static readonly OEFFENTLICH_RX =
+        /^https:\/\/[a-z0-9.-]+(?::\d{1,5})?(?:\/f\/[A-Za-z0-9_-]{22,64}|\/k\/datei\?datei=[A-Za-z0-9_-]{22})$/;
     private static readonly NAME_MAX = 255;
 
     private readonly stueckBytes: number;
@@ -287,12 +328,16 @@ export class DriveClient {
      * ab, und in Drive entsteht nichts (beim Ersetzen bleibt der alte Inhalt).
      */
     async ladeHochStrom(ziel: DriveHochladen, quelle: AsyncIterable<Uint8Array>, optionen: DriveStromOptionen = {}): Promise<DriveDatei> {
-        const max = optionen.maxBytes ?? DRIVE_MAX_BYTES;
         const name = DriveClient.pruefeName(ziel.name);
         const mimeType = DriveClient.pruefeMimeType(ziel.mimeType);
         const ersetzeId = ziel.ersetzeId ? DriveClient.pruefeId(ziel.ersetzeId) : null;
         if (ersetzeId) await this.metadaten(ersetzeId, optionen.signal);
+        return DriveClient.hochgeladen(await this.ladeHochIntern({ name, mimeType, ersetzeId }, quelle, optionen));
+    }
 
+    /** Der Upload selbst; Name, Typ und Ersetzen hat der Aufrufer geprueft. Liefert Drives Antwort (mit gueltiger ID). */
+    private async ladeHochIntern(ziel: UploadZiel, quelle: AsyncIterable<Uint8Array>, optionen: DriveStromOptionen): Promise<DriveRoh> {
+        const max = optionen.maxBytes ?? DRIVE_MAX_BYTES;
         const puffer = new StueckPuffer();
         let gesamt = 0;
         let sitzung: string | null = null;
@@ -303,11 +348,11 @@ export class DriveClient {
                 if (gesamt > max) throw new DriveFehler('zu_gross', `Hoechstens ${max} Bytes je Datei.`, 413);
                 puffer.haenge(teil);
                 while (puffer.laenge > this.stueckBytes) {
-                    sitzung ??= await this.starteSitzung({ name, mimeType, ersetzeId }, optionen.signal);
+                    sitzung ??= await this.starteSitzung(ziel, optionen.signal);
                     gesendet = await this.sendeStueck(sitzung, puffer.nimm(this.stueckBytes), gesendet, null, optionen.signal);
                 }
             }
-            if (!sitzung) return await this.multipart({ name, mimeType, ersetzeId }, puffer.nimm(puffer.laenge), optionen.signal);
+            if (!sitzung) return await this.multipart(ziel, puffer.nimm(puffer.laenge), optionen.signal);
             const rest = puffer.nimm(puffer.laenge);
             const datei = await this.sendeLetztes(sitzung, rest, gesendet, gesamt, optionen.signal);
             sitzung = null;
@@ -348,6 +393,115 @@ export class DriveClient {
         const datei = DriveClient.dateiAus(roh);
         if (!datei) throw new DriveFehler('nicht_gefunden', 'Datei nicht gefunden.', 404);
         return datei;
+    }
+
+    // ------------------------------------------------------------------ Kennel-Ablage (Teil 7.9)
+
+    /**
+     * Eine Datei eines Kennel-Laufs ablegen: im Unterordner `SlopDogs/<kennelId>` (gefunden ueber `slopdogs=kennel` und
+     * `kennel=<id>` im Ordner „SlopDogs“, sonst angelegt) eine neue Datei anlegen — oder die Ablage-Datei gleichen Namens
+     * dort ueberschreiben (`slopdogs=datei`, `kennel=<id>`, Eltern = dieser Ordner). Nie loeschen, nie freigeben, nie
+     * ausserhalb dieses Ordners; hoechstens `DRIVE_MAX_BYTES`.
+     */
+    async schreibeKennelDatei(
+        kennelId: string,
+        datei: DriveKennelDatei,
+        signal?: AbortSignal,
+        optionen: { darfErsetzen?: (driveFileId: string) => Promise<boolean> } = {},
+    ): Promise<DriveKennelErgebnis> {
+        const kennel = DriveClient.pruefeKennelId(kennelId);
+        const name = DriveClient.pruefeName(datei.name);
+        const mimeType = DriveClient.pruefeMimeType(datei.mimeType);
+        if (!ArrayBuffer.isView(datei.inhalt) || Object.prototype.toString.call(datei.inhalt) !== '[object Uint8Array]')
+            throw new DriveFehler('ungueltig', 'Der Inhalt muss aus Bytes bestehen.', 400);
+        if (datei.inhalt.byteLength > DRIVE_MAX_BYTES)
+            throw new DriveFehler('zu_gross', `Hoechstens ${DRIVE_MAX_BYTES} Bytes je Datei.`, 413);
+        const ordner = await this.kennelOrdnerId(kennel);
+        const kandidat = await this.findeAblage(ordner, kennel, name);
+        // Darf diese Datei ersetzt werden (z. B. nicht freigegeben)? Sonst eine neue gleichen Namens.
+        const vorhanden = kandidat && (!optionen.darfErsetzen || (await optionen.darfErsetzen(kandidat))) ? kandidat : null;
+        const ziel: UploadZiel = vorhanden
+            ? { name, mimeType, ersetzeId: vorhanden }
+            : {
+                  name,
+                  mimeType,
+                  ersetzeId: null,
+                  elternId: ordner,
+                  appProperties: { [DriveClient.MARKER]: DriveClient.ABLAGE_MARKER, [DriveClient.KENNEL_PROPERTY]: kennel },
+              };
+        await this.ladeHochIntern(ziel, einmal(datei.inhalt), { maxBytes: DRIVE_MAX_BYTES, signal });
+        return { name, groesse: datei.inhalt.byteLength, ueberschrieben: vorhanden !== null };
+    }
+
+    /** Eine Kennel-ID, wie der Server sie vergibt (`[A-Za-z0-9._-]`, 1-64); sonst `ungueltig`. */
+    static pruefeKennelId(id: unknown): string {
+        if (typeof id !== 'string' || !DriveClient.KENNEL_ID_RX.test(id) || id === '.' || id === '..')
+            throw new DriveFehler('ungueltig', 'Keine gueltige Kennel-ID.', 400);
+        return id;
+    }
+
+    /** Text in einem Drive-Query (`'…'`): Backslash und Hochkomma maskiert. */
+    static queryText(wert: string): string {
+        return wert.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+    }
+
+    /** Der Unterordner des Kennels im Ordner „SlopDogs“; legt beide an, wenn sie fehlen. Bei mehreren gilt der aelteste. */
+    async kennelOrdnerId(kennelId: string): Promise<string> {
+        const kennel = DriveClient.pruefeKennelId(kennelId);
+        const wurzel = (await this.ordnerId(true))!;
+        const q =
+            `mimeType='${DriveClient.ORDNER_MIME}' and '${DriveClient.queryText(wurzel)}' in parents` +
+            ` and appProperties has { key='${DriveClient.MARKER}' and value='${DriveClient.KENNEL_ORDNER_MARKER}' }` +
+            ` and appProperties has { key='${DriveClient.KENNEL_PROPERTY}' and value='${DriveClient.queryText(kennel)}' } and trashed=false`;
+        const url = `${DriveClient.API}?${new URLSearchParams({ q, spaces: 'drive', orderBy: 'createdTime', pageSize: '10', fields: 'files(id)' })}`;
+        const json = (await this.json(url, { method: 'GET' })) as { files?: { id?: unknown }[] };
+        const id = json.files?.find((f) => typeof f.id === 'string' && DriveClient.ID_RX.test(f.id))?.id;
+        if (typeof id === 'string') return id;
+        const neu = (await this.json(`${DriveClient.API}?fields=id`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json; charset=UTF-8' },
+            body: JSON.stringify({
+                name: kennel,
+                mimeType: DriveClient.ORDNER_MIME,
+                parents: [wurzel],
+                appProperties: { [DriveClient.MARKER]: DriveClient.KENNEL_ORDNER_MARKER, [DriveClient.KENNEL_PROPERTY]: kennel },
+            }),
+        })) as { id?: unknown };
+        return DriveClient.pruefeId(neu.id);
+    }
+
+    /** Die Ablage-Datei dieses Namens im Kennel-Ordner (aelteste zuerst); null, wenn es keine gibt. */
+    private async findeAblage(ordner: string, kennel: string, name: string): Promise<string | null> {
+        const q =
+            `'${DriveClient.queryText(ordner)}' in parents and name='${DriveClient.queryText(name)}'` +
+            ` and appProperties has { key='${DriveClient.MARKER}' and value='${DriveClient.ABLAGE_MARKER}' }` +
+            ` and appProperties has { key='${DriveClient.KENNEL_PROPERTY}' and value='${DriveClient.queryText(kennel)}' } and trashed=false`;
+        const url = `${DriveClient.API}?${new URLSearchParams({ q, spaces: 'drive', orderBy: 'createdTime', pageSize: '10', fields: 'files(id,name,parents,mimeType,appProperties)' })}`;
+        const json = (await this.json(url, { method: 'GET' })) as {
+            files?: {
+                id?: unknown;
+                name?: unknown;
+                parents?: unknown;
+                mimeType?: unknown;
+                appProperties?: Record<string, unknown> | null;
+            }[];
+        };
+        // Doppelt geprueft: nur, was wirklich in diesem Ordner liegt, den Marker traegt und so heisst.
+        const treffer = (json.files ?? []).find(
+            (f) =>
+                typeof f.id === 'string' &&
+                DriveClient.ID_RX.test(f.id) &&
+                f.name === name &&
+                f.mimeType !== DriveClient.ORDNER_MIME &&
+                Array.isArray(f.parents) &&
+                f.parents.includes(ordner) &&
+                f.appProperties?.[DriveClient.MARKER] === DriveClient.ABLAGE_MARKER &&
+                f.appProperties?.[DriveClient.KENNEL_PROPERTY] === kennel &&
+                // Eine vom Besitzer freigegebene Datei wird nie ueberschrieben (Review N1): sonst waere fremder Inhalt
+                // sofort unter seiner oeffentlichen Adresse. Dann legt der Lauf eine neue Datei gleichen Namens an.
+                !f.appProperties?.[DriveClient.FREIGABE_PROPERTY],
+        );
+        return typeof treffer?.id === 'string' ? treffer.id : null;
     }
 
     // ------------------------------------------------------------------ Freigabe in Drive (nur Server)
@@ -472,15 +626,17 @@ export class DriveClient {
         const erwartet = (optionen.erwarteterTyp ?? '').split(';')[0].trim().toLowerCase();
         if (DriveClient.HTML_TYPEN.has(typ) && typ !== erwartet) throw DriveClient.keineDatei('HTML statt Datei');
 
-        const groesse = optionen.erwarteteGroesse;
-        if (groesse === undefined) return;
+        // Ohne bekannte Groesse (Teil 7: der Inhalt kann sich in Drive aendern) gilt die Gesamtgroesse aus Content-Range;
+        // Start, Ende und Teil-Laenge eines 206 werden trotzdem gegen den verlangten Bereich geprueft.
+        const erwartet200 = optionen.erwarteteGroesse;
         const laenge = DriveClient.zahl(res.headers.get('content-length'));
         if (s === 200) {
-            if (laenge !== groesse) throw DriveClient.keineDatei('Laenge passt nicht');
+            if (erwartet200 !== undefined && laenge !== erwartet200) throw DriveClient.keineDatei('Laenge passt nicht');
             return;
         }
         const cr = /^bytes (\d{1,15})-(\d{1,15})\/(\d{1,15})$/.exec((res.headers.get('content-range') ?? '').trim());
-        if (!cr || Number(cr[3]) !== groesse) throw DriveClient.keineDatei('Bereich passt nicht');
+        if (!cr || (erwartet200 !== undefined && Number(cr[3]) !== erwartet200)) throw DriveClient.keineDatei('Bereich passt nicht');
+        const groesse = Number(cr[3]);
         const start = Number(cr[1]);
         const ende = Number(cr[2]);
         const verlangt = /^bytes=(\d*)-(\d*)$/.exec(range!)!;
@@ -507,21 +663,25 @@ export class DriveClient {
 
     // ------------------------------------------------------------------ Upload intern
 
-    private metadatenFuer(
-        ziel: { name: string; mimeType: string; ersetzeId: string | null },
-        ordner: string | null,
-    ): Record<string, unknown> {
+    private metadatenFuer(ziel: UploadZiel, ordner: string | null): Record<string, unknown> {
         return ziel.ersetzeId
             ? { name: ziel.name, mimeType: ziel.mimeType }
-            : { name: ziel.name, mimeType: ziel.mimeType, parents: [ordner], appProperties: { [DriveClient.MARKER]: 'datei' } };
+            : {
+                  name: ziel.name,
+                  mimeType: ziel.mimeType,
+                  parents: [ordner],
+                  appProperties: ziel.appProperties ?? { [DriveClient.MARKER]: 'datei' },
+              };
     }
 
-    private async multipart(
-        ziel: { name: string; mimeType: string; ersetzeId: string | null },
-        daten: Uint8Array,
-        signal?: AbortSignal,
-    ): Promise<DriveDatei> {
-        const ordner = ziel.ersetzeId ? null : await this.ordnerId(true);
+    /** Der Eltern-Ordner einer neuen Datei: der vorgegebene, sonst „SlopDogs“ (angelegt, wenn er fehlt). */
+    private async elternFuer(ziel: UploadZiel): Promise<string | null> {
+        if (ziel.ersetzeId) return null;
+        return ziel.elternId ?? (await this.ordnerId(true));
+    }
+
+    private async multipart(ziel: UploadZiel, daten: Uint8Array, signal?: AbortSignal): Promise<DriveRoh> {
+        const ordner = await this.elternFuer(ziel);
         const grenze = `slopdogs-${randomBytes(16).toString('hex')}`;
         const kopf = new TextEncoder().encode(
             `--${grenze}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(this.metadatenFuer(ziel, ordner))}\r\n` +
@@ -537,11 +697,11 @@ export class DriveClient {
             body,
             signal,
         })) as DriveRoh;
-        return DriveClient.hochgeladen(roh);
+        return DriveClient.mitId(roh);
     }
 
-    private async starteSitzung(ziel: { name: string; mimeType: string; ersetzeId: string | null }, signal?: AbortSignal): Promise<string> {
-        const ordner = ziel.ersetzeId ? null : await this.ordnerId(true);
+    private async starteSitzung(ziel: UploadZiel, signal?: AbortSignal): Promise<string> {
+        const ordner = await this.elternFuer(ziel);
         const basis = ziel.ersetzeId ? `${DriveClient.UPLOAD}/${ziel.ersetzeId}` : DriveClient.UPLOAD;
         const res = await this.fetchFn(`${basis}?uploadType=resumable&fields=${encodeURIComponent(DriveClient.FELDER)}`, {
             method: ziel.ersetzeId ? 'PATCH' : 'POST',
@@ -591,19 +751,13 @@ export class DriveClient {
         return position;
     }
 
-    private async sendeLetztes(
-        sitzung: string,
-        rest: Uint8Array,
-        start: number,
-        gesamt: number,
-        signal?: AbortSignal,
-    ): Promise<DriveDatei> {
+    private async sendeLetztes(sitzung: string, rest: Uint8Array, start: number, gesamt: number, signal?: AbortSignal): Promise<DriveRoh> {
         let offen = rest;
         let position = start;
         for (let versuch = 0; versuch <= 3; versuch++) {
             const bereich = offen.byteLength > 0 ? `bytes ${position}-${position + offen.byteLength - 1}/${gesamt}` : `bytes */${gesamt}`;
             const res = await this.fetchFn(sitzung, { method: 'PUT', headers: { 'content-range': bereich }, body: offen, signal });
-            if (res.status === 200 || res.status === 201) return DriveClient.hochgeladen((await res.json().catch(() => ({}))) as DriveRoh);
+            if (res.status === 200 || res.status === 201) return DriveClient.mitId((await res.json().catch(() => ({}))) as DriveRoh);
             if (res.status !== 308) throw await DriveClient.fehlerAus(res);
             await DriveClient.verwirf(res);
             const bestaetigt = DriveClient.bestaetigtBis(res.headers.get('range'));
@@ -655,6 +809,13 @@ export class DriveClient {
         if (!signal) return frist;
         const beide = (AbortSignal as unknown as { any?: (s: AbortSignal[]) => AbortSignal }).any;
         return beide ? beide([signal, frist]) : signal;
+    }
+
+    /** Drives Antwort nach einem Upload: mit gueltiger ID, sonst `drive_fehler`. */
+    private static mitId(roh: DriveRoh): DriveRoh {
+        if (!roh || typeof roh.id !== 'string' || !DriveClient.ID_RX.test(roh.id))
+            throw new DriveFehler('drive_fehler', 'Drive lieferte nach dem Upload keine Datei.', 502);
+        return roh;
     }
 
     private static hochgeladen(roh: DriveRoh): DriveDatei {
@@ -711,19 +872,38 @@ export class DriveClient {
         await res.body?.cancel().catch(() => undefined);
     }
 
-    /** Hoechstens `max` Bytes aus einer Antwort; mehr → `zu_gross` (Body abgebrochen). */
-    static async leseBegrenzt(res: Response, max: number): Promise<Uint8Array> {
+    /**
+     * Hoechstens `max` Bytes aus einer Antwort; mehr → `zu_gross` (Body abgebrochen). Mit `signal`: bricht es ab, wird
+     * der Body abgebrochen und es wirft `drive_fehler` (503) — auch wenn der Strom selbst das Signal nicht kennt (ein fetch,
+     * das es nicht an den Body weiterreicht). Nie wird ein abgeschnittener Inhalt geliefert.
+     */
+    static async leseBegrenzt(res: Response, max: number, signal?: AbortSignal): Promise<Uint8Array> {
         const puffer = new StueckPuffer();
         const reader = res.body?.getReader();
+        const abgebrochen = () => new DriveFehler('drive_fehler', 'Das Laden wurde abgebrochen (Frist oder Laufende).', 503);
+        if (signal?.aborted) {
+            await reader?.cancel().catch(() => undefined);
+            throw abgebrochen();
+        }
         if (!reader) return new Uint8Array(0);
-        for (;;) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            if (puffer.laenge + value.byteLength > max) {
-                await reader.cancel().catch(() => undefined);
-                throw new DriveFehler('zu_gross', `Mehr als ${max} Bytes.`, 413);
+        const brichAb = () => void reader.cancel().catch(() => undefined);
+        signal?.addEventListener('abort', brichAb, { once: true });
+        try {
+            for (;;) {
+                const { done, value } = await reader.read();
+                if (signal?.aborted) throw abgebrochen();
+                if (done) break;
+                if (puffer.laenge + value.byteLength > max) {
+                    await reader.cancel().catch(() => undefined);
+                    throw new DriveFehler('zu_gross', `Mehr als ${max} Bytes.`, 413);
+                }
+                puffer.haenge(value);
             }
-            puffer.haenge(value);
+        } catch (err) {
+            if (signal?.aborted) throw abgebrochen();
+            throw err;
+        } finally {
+            signal?.removeEventListener('abort', brichAb);
         }
         return puffer.nimm(puffer.laenge);
     }
