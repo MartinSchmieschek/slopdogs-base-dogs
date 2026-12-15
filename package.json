@@ -30,10 +30,10 @@
     "@martinschmieschek/slopdogs-core": "git+https://github.com/MartinSchmieschek/slopdogs-core.git#v0.3.0",
     "@martinschmieschek/slopdogs-typedefs": "https://github.com/MartinSchmieschek/slopdogs-core/releases/download/v0.3.0/martinschmieschek-slopdogs-typedefs-0.3.0.tgz",
     "@types/node": "^20.0.0",
-    "eslint": "10.12.0",
+    "eslint": "10.17.0",
     "prettier": "3.9.10",
     "typescript": "^5.9.3",
-    "typescript-eslint": "8.71.2"
+    "typescript-eslint": "8.76.0"
   },
   "overrides": {
     "@xmldom/xmldom": "0.8.15"
