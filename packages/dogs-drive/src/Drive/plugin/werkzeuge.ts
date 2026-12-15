@@ -4,7 +4,7 @@
  * =========================================================================
  *
  * Umgezogen aus dem Server (mcp/tools/dateien.ts, Teil 4) ins Plugin (Teil 7.8): gleiche Namen, Schemas und Texte. Neu
- * ist nur die oeffentliche Adresse: `https://…/k/datei?datei=<id>` (System-Kennel `datei`) statt `/f/<id>`.
+ * ist nur die oeffentliche Adresse: `https://…/k/datei?datei=<id>` (System-Kennel `datei`) — die einzige Form (0.4.0).
  *
  * Every call runs as the signed-in MCP user with THEIR OWN Google connection (scope drive.file, folder "SlopDogs");
  * there is no fallback to anyone else's connection. REST mirrors these tools (routen.ts) through the same DateienDienst —
@@ -12,7 +12,7 @@
  * successful answer carries `verbindungHinweis`.
  */
 
-import { Buffer } from 'node:buffer';
+import { base64Bytes } from '../dateiAusgabe';
 import { DateiFehler, type DateienDienst } from './dateienDienst';
 import type { DrivePluginHost, DrivePluginWerkzeug, DrivePluginWerkzeugErgebnis } from './pluginTypen';
 
@@ -25,14 +25,21 @@ const OEFFENTLICH_BLEIBT =
     'Shared (public) files stay reachable at their public address (https://…/k/datei?datei=<id>) even when your Google connection expires; ' +
     'uploading, deleting and sharing/unsharing still need the connection.';
 
+const KENNEL_ARG_LISTE = {
+    type: 'string',
+    description: "optional: kennel id — only the files in that kennel's folder SlopDogs/<kennel> of YOUR Drive (the kennel folder)",
+};
+const KENNEL_ARG_ABLEGEN = {
+    type: 'string',
+    description:
+        "optional: kennel id of a kennel YOU own — the file goes into its kennel folder SlopDogs/<kennel>. In that kennel's runs the Drive dog " +
+        'reads this folder (bereich=kennel), also for its editors (read-only, only this folder). Kennel runs never overwrite files you put there.',
+};
 const DATEI_ARG = { type: 'string', description: 'Drive file id from dateien_liste (field id) — not the public datei id' };
 
 /** Base64 (also base64url, whitespace tolerated) → bytes; null when it is not base64. */
 export function decodeBase64(raw: unknown): Uint8Array | null {
-    if (typeof raw !== 'string') return null;
-    const clean = raw.replace(/\s+/g, '');
-    if (!/^[A-Za-z0-9+/_-]*={0,2}$/.test(clean)) return null;
-    return new Uint8Array(Buffer.from(clean.replace(/-/g, '+').replace(/_/g, '/'), 'base64'));
+    return typeof raw === 'string' ? base64Bytes(raw) : null;
 }
 
 /** The signed-in user and the service, or a tool error; DateiFehler become `code: message` with the connect link. */
@@ -82,12 +89,19 @@ export function dateienWerkzeuge(host: DrivePluginHost, dienst: DateienDienst): 
             inputSchema: {
                 type: 'object',
                 additionalProperties: false,
-                properties: { seite: { type: 'string', description: 'naechsteSeite of the previous answer' } },
+                properties: {
+                    seite: { type: 'string', description: 'naechsteSeite of the previous answer' },
+                    kennel: KENNEL_ARG_LISTE,
+                },
             },
             behandle: (args, aufrufer) =>
                 alsWerkzeug(host, dienst, aufrufer.nutzerId, async (u) => ({
                     ok: true,
-                    ...(await dienst.liste(u, typeof args.seite === 'string' ? args.seite : null)),
+                    ...(await dienst.liste(
+                        u,
+                        typeof args.seite === 'string' ? args.seite : null,
+                        typeof args.kennel === 'string' && args.kennel ? args.kennel : null,
+                    )),
                 })),
         },
         {
@@ -112,6 +126,7 @@ export function dateienWerkzeuge(host: DrivePluginHost, dienst: DateienDienst): 
                         type: 'boolean',
                         description: 'optional: upload as public — share right away (stays reachable without your connection)',
                     },
+                    kennel: KENNEL_ARG_ABLEGEN,
                 },
             },
             behandle: (args, aufrufer) =>
@@ -125,6 +140,7 @@ export function dateienWerkzeuge(host: DrivePluginHost, dienst: DateienDienst): 
                             mimeType: typeof args.mimeType === 'string' ? args.mimeType : '',
                             ...(typeof args.ersetzeId === 'string' && args.ersetzeId ? { ersetzeId: args.ersetzeId } : {}),
                             freigeben: args.freigeben === true,
+                            ...(typeof args.kennel === 'string' && args.kennel ? { kennel: args.kennel } : {}),
                         },
                         inhalt,
                     );
@@ -147,12 +163,18 @@ export function dateienWerkzeuge(host: DrivePluginHost, dienst: DateienDienst): 
                     name: { type: 'string', description: 'file name' },
                     ersetzeId: { type: 'string', description: 'optional: Drive id of your file whose content is replaced' },
                     freigeben: { type: 'boolean', description: 'optional: upload as public — share right after the upload' },
+                    kennel: KENNEL_ARG_ABLEGEN,
                 },
             },
             behandle: (args, aufrufer) =>
                 alsWerkzeug(host, dienst, aufrufer.nutzerId, async (u) => ({
                     ok: true,
-                    ...(await dienst.hochladeAdresse(u, { name: args.name, ersetzeId: args.ersetzeId, freigeben: args.freigeben })),
+                    ...(await dienst.hochladeAdresse(u, {
+                        name: args.name,
+                        ersetzeId: args.ersetzeId,
+                        freigeben: args.freigeben,
+                        kennel: args.kennel,
+                    })),
                 })),
         },
         {

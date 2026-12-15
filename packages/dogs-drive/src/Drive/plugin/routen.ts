@@ -70,7 +70,8 @@ export function dateienRouten(host: DrivePluginHost, dienst: DateienDienst, opti
             behandle: (anfrage) =>
                 mitNutzer(anfrage, async (u) => {
                     const seite = typeof anfrage.query.seite === 'string' && anfrage.query.seite ? anfrage.query.seite : null;
-                    return antwort(200, { ok: true, ...(await dienst.liste(u, seite)) });
+                    const kennel = typeof anfrage.query.kennel === 'string' && anfrage.query.kennel ? anfrage.query.kennel : null;
+                    return antwort(200, { ok: true, ...(await dienst.liste(u, seite, kennel)) });
                 }),
         },
         {
@@ -84,6 +85,7 @@ export function dateienRouten(host: DrivePluginHost, dienst: DateienDienst, opti
                         name: body.name,
                         ersetzeId: body.ersetzeId,
                         freigeben: body.freigeben,
+                        kennel: body.kennel,
                     });
                     return antwort(200, { ok: true, ...adresse });
                 }),
@@ -144,8 +146,10 @@ async function hochladen(
         }
         const laengeRoh = anfrage.kopf('content-length');
         const laenge = laengeRoh === undefined ? NaN : Number(laengeRoh);
-        if (Number.isFinite(laenge) && laenge > dienst.maxBytes) {
-            return antwort(413, { error: 'zu_gross', error_description: `Hoechstens ${dienst.maxBytes} Bytes je Datei.` });
+        // Die Grenze des Besitzers (seine Einstellung, hoechstens die des Servers); der Strom zaehlt ohnehin mit.
+        const max = await dienst.maxBytesFuer(einloesung.ziel.userId);
+        if (Number.isFinite(laenge) && laenge > max) {
+            return antwort(413, { error: 'zu_gross', error_description: `Hoechstens ${max} Bytes je Datei.` });
         }
         if (!anfrage.roh) return antwort(400, { error: 'ungueltig', error_description: 'Der Upload-Body fehlt.' });
         const mimeType = String(anfrage.kopf('content-type') ?? '') || 'application/octet-stream';

@@ -4,20 +4,20 @@
  * =========================================================================
  *
  * Haengt als `static plugin` an `DriveDateienRetriever`: der Server registriert es nur, wenn dieser Dog in den
- * Base-Dogs der geladenen Config steht. Ohne ihn gibt es keine `dateien_*`-Werkzeuge, kein `/api/dateien`, keinen
- * Kurzweg `/f/` und keinen System-Kennel `datei`.
+ * Base-Dogs der geladenen Config steht. Ohne ihn gibt es keine `dateien_*`-Werkzeuge, kein `/api/dateien` und keinen
+ * System-Kennel `datei`.
  *
  *   - werkzeuge: dateien_liste, dateien_ablegen, dateien_hochladen_adresse, dateien_freigeben, dateien_loeschen
  *   - routen:    unter /api/dateien (Liste, Upload-Adresse, Upload-PUT, Freigabe an/aus, Loeschen)
- *   - kurzweg:   /f/<publicId> → 308 /k/datei?datei=<publicId> (alte Links)
- *   - systemKennel: `datei` mit dem Lead `DriveDateiAusgabeRetriever` (liefert freigegebene Dateien und Drive-Links aus)
+ *   - systemKennel: `datei` mit dem Lead `DriveDateiAusgabeRetriever` (liefert freigegebene Dateien und Drive-Links aus) —
+ *     die einzige oeffentliche Adresse einer Datei ist `/k/datei?datei=<publicId>` (0.4.0: kein Kurzweg `/f/` mehr)
  *   - ablage:    Kennel-Laeufe schreiben in `SlopDogs/<kennelId>` (Stufe, Freigabe, Limit und Log macht der Server)
  *   - start():   Altbestand ohne Drive-Freigabe einmal heilen; vergissNutzer(): Konto geloescht
  */
 
 import { DriveClient } from '../DriveClient';
 import { DriveFehler } from '../driveTypes';
-import { istUint8Array, OEFFENTLICHE_ID_RX, setzeOeffentlichFetch } from '../dateiAusgabe';
+import { istUint8Array, setzeOeffentlicheBasis, setzeOeffentlichFetch } from '../dateiAusgabe';
 import { DateienDienst, DRIVE_RECHT, type DateienDienstOptionen } from './dateienDienst';
 import { dateienRouten } from './routen';
 import { dateienWerkzeuge } from './werkzeuge';
@@ -43,15 +43,12 @@ export function erzeugeDateienPlugin(host: DrivePluginHost, optionen: DateienPlu
     const dienst = new DateienDienst(host, optionen);
     // Der oeffentliche Weg des Ausgabe-Dogs nimmt das fetch des Hosts (ohne Cookies, in Server-Tests ersetzbar).
     setzeOeffentlichFetch((url, init) => host.fetch(url, init));
+    // Oeffentliche Adressen (Liste im Kennel-Lauf) baut der Dog mit der Basis des Hosts, nie aus einer gespeicherten Adresse.
+    setzeOeffentlicheBasis(() => host.basis());
     return {
         dienst,
         werkzeuge: dateienWerkzeuge(host, dienst),
         routen: dateienRouten(host, dienst, optionen.leerlaufMs ? { leerlaufMs: optionen.leerlaufMs } : {}),
-        kurzweg: {
-            praefix: 'f',
-            idMuster: OEFFENTLICHE_ID_RX,
-            ziel: (id: string) => `/k/${DATEI_KENNEL_ID}?datei=${id}`,
-        },
         systemKennel: {
             id: DATEI_KENNEL_ID,
             name: 'Datei',

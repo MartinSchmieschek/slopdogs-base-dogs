@@ -20,6 +20,8 @@ export interface FakeFile {
     version: number;
     createdTime: string;
     modifiedTime: string;
+    /** Gehoert jemand anderem und ist nur mit diesem Nutzer geteilt (ownedByMe false, faellt aus `'me' in owners`). */
+    fremd?: boolean;
 }
 
 export interface FakePermission {
@@ -132,13 +134,14 @@ export class FakeDrive {
             version: 1,
             createdTime: now,
             modifiedTime: now,
+            ...(partial.fremd ? { fremd: true } : {}),
         };
         this.files.set(id, file);
         return file;
     }
 
     folderId(): string | null {
-        return [...this.files.values()].find((f) => f.appProperties.slopdogs === 'ordner' && !f.trashed)?.id ?? null;
+        return [...this.files.values()].find((f) => f.appProperties.slopdogs === 'ordner' && !f.trashed && !f.fremd)?.id ?? null;
     }
 
     private newId(): string {
@@ -163,6 +166,7 @@ export class FakeDrive {
             createdTime: f.createdTime,
             modifiedTime: f.modifiedTime,
             appProperties: { ...f.appProperties },
+            ownedByMe: f.fremd !== true,
         };
     }
 
@@ -171,6 +175,7 @@ export class FakeDrive {
         let files = [...this.files.values()].filter((f) => !f.trashed);
         const parent = /'([^']+)' in parents/.exec(q)?.[1];
         if (parent) files = files.filter((f) => f.parents.includes(parent));
+        if (q.includes("'me' in owners")) files = files.filter((f) => f.fremd !== true);
         // Alle appProperties-Bedingungen (mit `and` verknuepft), Werte wie im Drive-Query maskiert.
         for (const prop of q.matchAll(/appProperties has \{ key='((?:[^'\\]|\\.)+)' and value='((?:[^'\\]|\\.)*)' \}/g)) {
             const key = unescapeQ(prop[1]);

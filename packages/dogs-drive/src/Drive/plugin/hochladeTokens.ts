@@ -17,6 +17,8 @@ export interface HochladeZiel {
     name: string;
     ersetzeId: string | null;
     freigeben: boolean;
+    /** Teil 5: neu anlegen im Kennel-Ordner dieses Kennels (geprueft beim Ausgeben: nur der Besitzer); null = „SlopDogs“. */
+    kennel?: string | null;
 }
 
 interface Eintrag extends HochladeZiel {
@@ -61,7 +63,13 @@ export class HochladeTokens {
         if (angemeldet !== null && angemeldet !== eintrag.userId) return { ok: false, grund: 'fremder_nutzer' };
         return {
             ok: true,
-            ziel: { userId: eintrag.userId, name: eintrag.name, ersetzeId: eintrag.ersetzeId, freigeben: eintrag.freigeben },
+            ziel: {
+                userId: eintrag.userId,
+                name: eintrag.name,
+                ersetzeId: eintrag.ersetzeId,
+                freigeben: eintrag.freigeben,
+                kennel: eintrag.kennel ?? null,
+            },
         };
     }
 

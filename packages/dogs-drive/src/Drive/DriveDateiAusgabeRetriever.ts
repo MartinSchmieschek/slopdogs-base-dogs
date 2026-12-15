@@ -9,8 +9,8 @@
  *   - `datei`: eine Freigabe aus der Tabelle des Servers (`kontext.freigabe`). Oeffentlich in Drive („Jeder mit dem
  *     Link“) → eine Quelle, die ohne Verbindung von Google laedt (auch Bereiche, 206). Typ und Name aus der Tabelle,
  *     keine Laenge und kein ETag aus der Tabelle (der Inhalt kann sich in Drive aendern; den ETag nimmt der Server aus
- *     Googles Antwort). Altbestand (noch nicht oeffentlich): nur der Besitzer selbst laedt die Datei ganz ueber seine
- *     eigene Verbindung; alle anderen bekommen 503 `nicht_oeffentlich`.
+ *     Googles Antwort). Altbestand (noch nicht oeffentlich): nur der Besitzer selbst laedt die Datei ueber seine eigene
+ *     Verbindung, als Strom (nie ganz im Speicher); alle anderen bekommen 503 `nicht_oeffentlich`.
  *   - `link`: ein Freigabe-Link von Google Drive (`driveIdAusLink`). Geladen wird NUR ueber den oeffentlichen Weg — nie
  *     ueber eine Verbindung, auch nicht ueber die des Ausfuehrenden. Name und Typ kommen von Google; HTML statt der
  *     Datei ist ein Fehlschlag.
@@ -48,9 +48,9 @@ export interface DateiAusgabeOptionen {
 
 export class DriveDateiAusgabeRetriever extends Dog<DriveDateiAusgabe> {
     /**
-     * Gesamtfrist fuer das Laden eines Altbestands im Lauf (Metadaten, Inhalt, Body; hoechstens 25 MB): 60 s. Google
-     * liefert 25 MB ueblicherweise in wenigen Sekunden; 60 s lassen noch ~0,4 MB/s zu. Danach bricht der Download ab
-     * (503 `nicht_erreichbar`) — eine haengende Verbindung haelt weder den Lauf noch seine Bytes unbegrenzt.
+     * Frist fuer den Altbestand im Lauf bis zu den Kopfzeilen des Inhalts (Metadaten und Antwort): 60 s. Danach 503
+     * `nicht_erreichbar` — eine haengende Verbindung haelt den Lauf-Platz nicht unbegrenzt. Den Rumpf stroemt der Server
+     * mit seinen eigenen Grenzen (Leerlauf, Gesamtfrist, 25 MB) aus; er liegt nie ganz im Speicher (0.4.0).
      */
     static readonly ALTBESTAND_FRIST_MS = 60_000;
 
@@ -144,7 +144,10 @@ export async function liefereDatei(kontext: DriveLaufKontext | undefined, option
     }
     const f = optionen.fetch ?? oeffentlichFetch();
     if (datei !== null) return ausFreigabe(kontext, datei, f, optionen.altbestandFristMs ?? DriveDateiAusgabeRetriever.ALTBESTAND_FRIST_MS);
-    return ausLink(driveIdAusLink(link), f, optionen.kopfFristMs);
+    const driveId = driveIdAusLink(link);
+    // Teil 8: steht die Datei in der Freigabe-Tabelle, zaehlt der Abruf gegen die Grenzen ihres Besitzers (Server).
+    await kontext.driveDateiMelden?.(driveId);
+    return ausLink(driveId, f, optionen.kopfFristMs);
 }
 
 function wert(roh: string | null | undefined): string | null {
@@ -190,10 +193,10 @@ function oeffentlicheFreigabe(zeile: DriveLaufFreigabe, f: OeffentlichFetch): Dr
  * Altbestand (noch nicht oeffentlich in Drive): nur der Besitzer laedt die Datei — ueber seine eigene Verbindung, ganz
  * (ohne Bereich), hoechstens 25 MB. Alle anderen (auch anonym) bekommen 503, ohne dass eine Verbindung angefragt wird.
  *
- * Das Laden laeuft IM Lauf (anders als der oeffentliche Weg) und haelt damit seinen Lauf-Platz. Deshalb haengt jeder
- * Aufruf an einem Signal mit Gesamtfrist (`fristMs`): Metadaten, Inhalt und das Lesen des Bodys brechen gemeinsam ab.
- * Ein Lauf-Signal bietet der Lauf-Kontext (core 0.3.7) nicht — der Lauf endet erst, wenn dieses Laden endet, die Frist
- * ist also die Grenze.
+ * 0.4.0 (OOM, 15.12.): die Datei wird nie mehr ganz in den Speicher gelesen. Im Lauf holt der Dog Metadaten und die
+ * Kopfzeilen des Inhalts (beides unter der Gesamtfrist `fristMs`, der Lauf haelt seinen Platz nur so lange) und gibt den
+ * Rumpf als Strom weiter; der Server stroemt ihn mit Gegendruck aus und bricht nach 25 MB ab. Der schon begonnene Abruf
+ * gehoert zum Lauf; nach dessen Ende macht die Verbindung keinen neuen. Ein nicht ausgelieferter Strom wird verworfen.
  */
 async function altbestand(kontext: DriveLaufKontext, zeile: DriveLaufFreigabe, fristMs: number): Promise<DriveDateiAusgabe> {
     const nichtOeffentlich = () =>
@@ -212,16 +215,31 @@ async function altbestand(kontext: DriveLaufKontext, zeile: DriveLaufFreigabe, f
     if (!verbindung) throw nichtOeffentlich();
     const v = verbindung;
     const client = new DriveClient((url, init) => v.fetch(url, init));
+    // Die Frist gilt bis zu den Kopfzeilen; danach traegt der Server die Grenzen des Stroms (Leerlauf, Gesamtfrist).
     const frist = new AbortController();
     const uhr = setTimeout(() => frist.abort(), fristMs);
+    const kopfFrist = frist.signal;
     try {
-        const meta = await client.metadaten(zeile.driveFileId, frist.signal);
+        const meta = await client.metadaten(zeile.driveFileId, kopfFrist);
         if (meta.groesse === null || meta.groesse > DATEI_AUSGABE_MAX_BYTES) throw zuGross();
-        const res = await client.inhalt(zeile.driveFileId, { signal: frist.signal });
-        const bytes = await DriveClient.leseBegrenzt(res, DATEI_AUSGABE_MAX_BYTES, frist.signal);
-        return { art: 'datei', name: zeile.name, mimeType: zeile.mimeType, groesse: bytes.byteLength, inhalt: bytes };
+        // Die Uhr wird nach den Kopfzeilen geloescht (finally): das Signal bricht danach den Rumpf nicht mehr ab.
+        const res = await client.inhalt(zeile.driveFileId, { signal: kopfFrist });
+        const groesse = zahl(res.headers.get('content-length'));
+        if ((groesse !== null && groesse > DATEI_AUSGABE_MAX_BYTES) || !res.body) {
+            await res.body?.cancel().catch(() => undefined);
+            if (!res.body)
+                throw new DateiAusgabeFehler('nicht_erreichbar', 'Google Drive did not deliver the file right now — try again later.', 503);
+            throw zuGross();
+        }
+        return {
+            art: 'datei',
+            name: zeile.name,
+            mimeType: zeile.mimeType,
+            groesse: groesse ?? meta.groesse,
+            inhalt: res.body as ReadableStream<Uint8Array>,
+        };
     } catch (err) {
-        if (frist.signal.aborted)
+        if (kopfFrist.aborted)
             throw new DateiAusgabeFehler('nicht_erreichbar', 'Google Drive did not deliver the file in time — try again later.', 503);
         if (err instanceof DateiAusgabeFehler) throw err;
         if (err instanceof DriveFehler && err.code === 'nicht_gefunden')

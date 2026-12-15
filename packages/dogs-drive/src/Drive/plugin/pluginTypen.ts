@@ -5,7 +5,7 @@
  *
  * Dieses Repo baut gegen core 0.3.0; die Typen stehen deshalb hier als Kopie, Feld fuer Feld wie in core (gleiche
  * Namen, gleiche Signaturen, gleiche `readonly`). Der Server typecheckt `DriveDateienRetriever.plugin` gegen
- * `IDogPlugin` aus core 0.3.7. Namen mit Praefix `Drive`, damit sie neben den core-Typen nicht verwechselt werden.
+ * `IDogPlugin` aus core 0.3.8 (0.4.0: ohne Kurzweg, mit `dateiGrenzen` am Host). Namen mit Praefix `Drive`, damit sie neben den core-Typen nicht verwechselt werden.
  */
 
 import type { DriveVerbindung } from '../laufKontext';
@@ -86,6 +86,15 @@ export interface DrivePluginHost {
     readonly fetch: typeof fetch;
     log(stufe: 'info' | 'warn', text: string): void;
     now(): number;
+    /** core 0.3.8: die Datei-Grenzen, die ein Nutzer eingestellt hat (hoechstens die des Servers); fehlt bei aelteren Servern. */
+    dateiGrenzen?(nutzerId: string): Promise<DrivePluginDateiGrenzen>;
+    /** core 0.3.8 (Teil 5): ist dieser Nutzer Besitzer des Kennels? Fuer das Ablegen in den Kennel-Ordner. */
+    istKennelBesitzer?(nutzerId: string, kennelId: string): Promise<boolean>;
+}
+
+/** Wie `PluginDateiGrenzen` (core 0.3.8). */
+export interface DrivePluginDateiGrenzen {
+    readonly maxDateiBytes: number;
 }
 
 /** Wie `PluginAnfrage`. */
@@ -124,13 +133,6 @@ export interface DrivePluginWerkzeug {
     readonly description: string;
     readonly inputSchema: Readonly<Record<string, unknown>>;
     behandle(args: Readonly<Record<string, unknown>>, aufrufer: { readonly nutzerId: string | null }): Promise<DrivePluginWerkzeugErgebnis>;
-}
-
-/** Wie `PluginKurzweg`. */
-export interface DrivePluginKurzweg {
-    readonly praefix: string;
-    readonly idMuster: RegExp;
-    ziel(id: string): string;
 }
 
 /** Wie `PluginSystemKennel`. */
@@ -172,7 +174,6 @@ export interface DrivePluginAblage {
 export interface DrivePluginInstanz {
     readonly werkzeuge?: readonly DrivePluginWerkzeug[];
     readonly routen?: readonly DrivePluginRoute[];
-    readonly kurzweg?: DrivePluginKurzweg;
     readonly systemKennel?: DrivePluginSystemKennel;
     readonly ablage?: DrivePluginAblage;
     start?(): Promise<void>;

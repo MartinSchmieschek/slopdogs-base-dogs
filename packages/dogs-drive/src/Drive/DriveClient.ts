@@ -26,6 +26,7 @@
  */
 
 import { randomBytes } from 'node:crypto';
+import { oeffentlicheAdresse } from './dateiAusgabe';
 import {
     DRIVE_MAX_BYTES,
     DriveFehler,
@@ -127,6 +128,11 @@ export class DriveClient {
     static readonly KENNEL_PROPERTY = 'kennel';
     static readonly KENNEL_ORDNER_MARKER = 'kennel';
     static readonly ABLAGE_MARKER = 'datei';
+    /**
+     * Teil 5: eine Datei, die der Besitzer selbst in den Kennel-Ordner gelegt hat (`herkunft=besitzer`). Die Kennel-Ablage
+     * eines Laufs (auch Besucher, Teil 7.9) ueberschreibt sie nie — sie legt dann eine neue gleichen Namens an.
+     */
+    static readonly HERKUNFT_PROPERTY = 'herkunft';
     /** Kennel-IDs, wie der Server sie vergibt. */
     static readonly KENNEL_ID_RX = /^[A-Za-z0-9._-]{1,64}$/;
     /** Die oeffentliche Adresse einer freigegebenen Datei — setzt und entfernt nur der Server. */
@@ -142,9 +148,14 @@ export class DriveClient {
     private static readonly STUECK_BASIS = 256 * 1024;
     private static readonly ID_RX = /^[A-Za-z0-9_-]{10,200}$/;
     private static readonly MIME_RX = /^[a-z0-9][a-z0-9!#$&^_.+-]{0,126}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,126}$/;
-    /** Die oeffentliche Adresse: `…/k/datei?datei=<id>` (0.3.0) oder die alte Form `…/f/<id>`. */
-    private static readonly OEFFENTLICH_RX =
-        /^https:\/\/[a-z0-9.-]+(?::\d{1,5})?(?:\/f\/[A-Za-z0-9_-]{22,64}|\/k\/datei\?datei=[A-Za-z0-9_-]{22})$/;
+    /** Die oeffentliche Adresse, wie sie geschrieben wird: nur `…/k/datei?datei=<id>` (0.4.0: `/f/` gibt es nicht mehr). */
+    private static readonly OEFFENTLICH_RX = /^https?:\/\/[a-z0-9.-]+(?::\d{1,5})?\/k\/datei\?datei=[A-Za-z0-9_-]{22}$/;
+    /**
+     * Gelesen wird auch die alte Form `…/f/<id>` (appProperty von dogs-drive < 0.4.0) — aber nie unveraendert gezeigt: aus
+     * ihr kommen nur Ursprung und ID, die Adresse baut `oeffentlicheAdresse` neu (Gruppe 1 = Ursprung, 2/3 = ID).
+     */
+    private static readonly OEFFENTLICH_LESEN_RX =
+        /^(https?:\/\/[a-z0-9.-]+(?::\d{1,5})?)(?:\/f\/([A-Za-z0-9_-]{22})|\/k\/datei\?datei=([A-Za-z0-9_-]{22}))$/;
     private static readonly NAME_MAX = 255;
 
     private readonly stueckBytes: number;
@@ -219,11 +230,20 @@ export class DriveClient {
         });
     }
 
+    /**
+     * Die Wurzel `SlopDogs` — nur ein Ordner, der dem Nutzer selbst gehoert (`'me' in owners`, `ownedByMe`): ein Ordner mit
+     * denselben Markern, den jemand anderes mit ihm teilt, wird nie zur Wurzel (Teil 8, Nira).
+     */
     private async findeOrdner(): Promise<string | null> {
-        const q = `mimeType='${DriveClient.ORDNER_MIME}' and appProperties has { key='${DriveClient.MARKER}' and value='ordner' } and trashed=false`;
-        const url = `${DriveClient.API}?${new URLSearchParams({ q, spaces: 'drive', orderBy: 'createdTime', pageSize: '10', fields: 'files(id)' })}`;
-        const json = (await this.json(url, { method: 'GET' })) as { files?: { id?: unknown }[] };
-        const id = json.files?.find((f) => typeof f.id === 'string' && DriveClient.ID_RX.test(f.id))?.id;
+        const q = `mimeType='${DriveClient.ORDNER_MIME}' and 'me' in owners and appProperties has { key='${DriveClient.MARKER}' and value='ordner' } and trashed=false`;
+        const url = `${DriveClient.API}?${new URLSearchParams({ q, spaces: 'drive', orderBy: 'createdTime', pageSize: '10', fields: 'files(id,ownedByMe)' })}`;
+        const json = (await this.json(url, { method: 'GET' })) as { files?: { id?: unknown; ownedByMe?: unknown }[] };
+        return DriveClient.ersterEigener(json.files);
+    }
+
+    /** Die erste gueltige ID unter den Treffern, die dem Nutzer selbst gehoeren. */
+    private static ersterEigener(files: { id?: unknown; ownedByMe?: unknown }[] | undefined): string | null {
+        const id = files?.find((f) => f.ownedByMe === true && typeof f.id === 'string' && DriveClient.ID_RX.test(f.id))?.id;
         return typeof id === 'string' ? id : null;
     }
 
@@ -247,9 +267,24 @@ export class DriveClient {
      * Uploads gleichzeitig zwei Ordner an, bleiben trotzdem alle Dateien sichtbar. Lesen legt nichts an.
      */
     async liste(optionen: { seite?: string | null; anzahl?: number } = {}): Promise<DriveListe> {
+        return this.listeMit(`trashed=false and appProperties has { key='${DriveClient.MARKER}' and value='datei' }`, optionen);
+    }
+
+    /**
+     * Teil 5: die Dateien im Ordner eines Kennels (`SlopDogs/<kennel>`), neueste zuerst — Eltern = dieser Ordner, nicht der
+     * Marker `kennel=` (eine hinausgeschobene Datei traegt ihn weiter). Gibt es den Ordner nicht: leer; Lesen legt nichts an.
+     */
+    async listeKennel(kennelId: string, optionen: { seite?: string | null; anzahl?: number } = {}): Promise<DriveListe> {
+        const ordner = await this.kennelOrdnerFinden(kennelId);
+        if (!ordner) return { dateien: [], naechsteSeite: null };
+        const q = `'${DriveClient.queryText(ordner)}' in parents and trashed=false and appProperties has { key='${DriveClient.MARKER}' and value='datei' }`;
+        return this.listeMit(q, optionen);
+    }
+
+    private async listeMit(q: string, optionen: { seite?: string | null; anzahl?: number }): Promise<DriveListe> {
         const anzahl = Math.max(1, Math.min(1000, Math.floor(optionen.anzahl ?? 100)));
         const params = new URLSearchParams({
-            q: `trashed=false and appProperties has { key='${DriveClient.MARKER}' and value='datei' }`,
+            q,
             spaces: 'drive',
             orderBy: 'modifiedTime desc',
             pageSize: String(anzahl),
@@ -331,8 +366,23 @@ export class DriveClient {
         const name = DriveClient.pruefeName(ziel.name);
         const mimeType = DriveClient.pruefeMimeType(ziel.mimeType);
         const ersetzeId = ziel.ersetzeId ? DriveClient.pruefeId(ziel.ersetzeId) : null;
+        const kennel = ziel.kennel === undefined ? null : DriveClient.pruefeKennelId(ziel.kennel);
         if (ersetzeId) await this.metadaten(ersetzeId, optionen.signal);
-        return DriveClient.hochgeladen(await this.ladeHochIntern({ name, mimeType, ersetzeId }, quelle, optionen));
+        const intern: UploadZiel =
+            kennel && !ersetzeId
+                ? {
+                      name,
+                      mimeType,
+                      ersetzeId,
+                      elternId: await this.kennelOrdnerId(kennel),
+                      appProperties: {
+                          [DriveClient.MARKER]: DriveClient.ABLAGE_MARKER,
+                          [DriveClient.KENNEL_PROPERTY]: kennel,
+                          [DriveClient.HERKUNFT_PROPERTY]: 'besitzer',
+                      },
+                  }
+                : { name, mimeType, ersetzeId };
+        return DriveClient.hochgeladen(await this.ladeHochIntern(intern, quelle, optionen));
     }
 
     /** Der Upload selbst; Name, Typ und Ersetzen hat der Aufrufer geprueft. Liefert Drives Antwort (mit gueltiger ID). */
@@ -375,7 +425,7 @@ export class DriveClient {
 
     /**
      * Die oeffentliche Adresse an der Datei setzen (Freigeben) oder entfernen (null, Entziehen). Nur Anzeige fuer den
-     * Base-Dog — die Wahrheit fuer `/f/` ist die Tabelle des Servers.
+     * Base-Dog — die Wahrheit fuer `/k/datei?datei=` ist die Tabelle des Servers.
      */
     async setzeFreigabe(id: string, adresse: string | null): Promise<DriveDatei> {
         if (
@@ -449,14 +499,8 @@ export class DriveClient {
     async kennelOrdnerId(kennelId: string): Promise<string> {
         const kennel = DriveClient.pruefeKennelId(kennelId);
         const wurzel = (await this.ordnerId(true))!;
-        const q =
-            `mimeType='${DriveClient.ORDNER_MIME}' and '${DriveClient.queryText(wurzel)}' in parents` +
-            ` and appProperties has { key='${DriveClient.MARKER}' and value='${DriveClient.KENNEL_ORDNER_MARKER}' }` +
-            ` and appProperties has { key='${DriveClient.KENNEL_PROPERTY}' and value='${DriveClient.queryText(kennel)}' } and trashed=false`;
-        const url = `${DriveClient.API}?${new URLSearchParams({ q, spaces: 'drive', orderBy: 'createdTime', pageSize: '10', fields: 'files(id)' })}`;
-        const json = (await this.json(url, { method: 'GET' })) as { files?: { id?: unknown }[] };
-        const id = json.files?.find((f) => typeof f.id === 'string' && DriveClient.ID_RX.test(f.id))?.id;
-        if (typeof id === 'string') return id;
+        const id = await this.sucheKennelOrdner(wurzel, kennel);
+        if (id) return id;
         const neu = (await this.json(`${DriveClient.API}?fields=id`, {
             method: 'POST',
             headers: { 'content-type': 'application/json; charset=UTF-8' },
@@ -468,6 +512,23 @@ export class DriveClient {
             }),
         })) as { id?: unknown };
         return DriveClient.pruefeId(neu.id);
+    }
+
+    /** Teil 5: der Unterordner des Kennels, nur suchen (aelteste Wurzel, aeltester Ordner) — legt nie etwas an. */
+    async kennelOrdnerFinden(kennelId: string): Promise<string | null> {
+        const kennel = DriveClient.pruefeKennelId(kennelId);
+        const wurzel = await this.ordnerId(false);
+        return wurzel ? this.sucheKennelOrdner(wurzel, kennel) : null;
+    }
+
+    private async sucheKennelOrdner(wurzel: string, kennel: string): Promise<string | null> {
+        const q =
+            `mimeType='${DriveClient.ORDNER_MIME}' and '${DriveClient.queryText(wurzel)}' in parents and 'me' in owners` +
+            ` and appProperties has { key='${DriveClient.MARKER}' and value='${DriveClient.KENNEL_ORDNER_MARKER}' }` +
+            ` and appProperties has { key='${DriveClient.KENNEL_PROPERTY}' and value='${DriveClient.queryText(kennel)}' } and trashed=false`;
+        const url = `${DriveClient.API}?${new URLSearchParams({ q, spaces: 'drive', orderBy: 'createdTime', pageSize: '10', fields: 'files(id,ownedByMe)' })}`;
+        const json = (await this.json(url, { method: 'GET' })) as { files?: { id?: unknown; ownedByMe?: unknown }[] };
+        return DriveClient.ersterEigener(json.files);
     }
 
     /** Die Ablage-Datei dieses Namens im Kennel-Ordner (aelteste zuerst); null, wenn es keine gibt. */
@@ -499,7 +560,9 @@ export class DriveClient {
                 f.appProperties?.[DriveClient.KENNEL_PROPERTY] === kennel &&
                 // Eine vom Besitzer freigegebene Datei wird nie ueberschrieben (Review N1): sonst waere fremder Inhalt
                 // sofort unter seiner oeffentlichen Adresse. Dann legt der Lauf eine neue Datei gleichen Namens an.
-                !f.appProperties?.[DriveClient.FREIGABE_PROPERTY],
+                !f.appProperties?.[DriveClient.FREIGABE_PROPERTY] &&
+                // Teil 5: was der Besitzer selbst in den Kennel-Ordner gelegt hat, ueberschreibt kein Lauf.
+                f.appProperties?.[DriveClient.HERKUNFT_PROPERTY] !== 'besitzer',
         );
         return typeof treffer?.id === 'string' ? treffer.id : null;
     }
@@ -830,7 +893,7 @@ export class DriveClient {
         if (roh.appProperties?.[DriveClient.MARKER] !== 'datei') return null;
         if (roh.mimeType === DriveClient.ORDNER_MIME) return null;
         const groesse = typeof roh.size === 'string' && /^\d{1,15}$/.test(roh.size) ? Number(roh.size) : null;
-        const oeffentlich = roh.appProperties?.[DriveClient.FREIGABE_PROPERTY];
+        const oeffentlich = DriveClient.oeffentlichAusProperty(roh.appProperties?.[DriveClient.FREIGABE_PROPERTY]);
         return {
             id: roh.id,
             name: typeof roh.name === 'string' ? roh.name : '',
@@ -840,8 +903,19 @@ export class DriveClient {
             erstellt: typeof roh.createdTime === 'string' ? roh.createdTime : null,
             md5: typeof roh.md5Checksum === 'string' ? roh.md5Checksum : null,
             version: typeof roh.version === 'string' ? roh.version : null,
-            oeffentlich: typeof oeffentlich === 'string' && DriveClient.OEFFENTLICH_RX.test(oeffentlich) ? oeffentlich : null,
+            oeffentlich,
         };
+    }
+
+    /**
+     * Die Anzeige-Adresse aus der appProperty: neu gebaut aus der ID (`oeffentlicheAdresse`), mit der Basis des Plugin-Hosts
+     * oder ersatzweise dem gespeicherten Ursprung — eine alte `/f/`-Adresse kommt so nie mehr heraus. Unbekanntes: null.
+     */
+    static oeffentlichAusProperty(raw: unknown): string | null {
+        if (typeof raw !== 'string') return null;
+        const m = DriveClient.OEFFENTLICH_LESEN_RX.exec(raw);
+        if (!m) return null;
+        return oeffentlicheAdresse(m[2] ?? m[3], m[1]);
     }
 
     /** Aus einer Fehler-Antwort von Drive einen DriveFehler — nur Status und `reason`, nie der Rumpf. */
