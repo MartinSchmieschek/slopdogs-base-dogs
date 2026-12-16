@@ -44,3 +44,9 @@ export const GEMINI_KEY_PFAD = '/account?tab=keys';
 /** Ratenlimit je Nutzer (im Speicher dieses Prozesses): so viele Anfragen je Minute und je 24 Stunden. */
 export const GEMINI_RATENLIMIT_PRO_MINUTE = 6;
 export const GEMINI_RATENLIMIT_PRO_TAG = 60;
+
+/** Ist der Key der des Kennel-Besitzers (Kennel-Shell): je Besucher und Kennel, und je Kennel insgesamt, enger als der eigene Key. */
+export const GEMINI_BESITZER_LIMIT_BESUCHER = { proMinute: 3, proTag: 10 } as const;
+export const GEMINI_BESITZER_LIMIT_KENNEL = { proMinute: 20, proTag: 200 } as const;
+/** Form einer Kennel-ID im Body der Token-Anfrage (wie die Shell sie prueft). */
+export const GEMINI_KENNEL_ID_RX = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;

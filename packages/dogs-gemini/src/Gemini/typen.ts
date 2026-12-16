@@ -32,11 +32,24 @@ export interface GeminiPluginHost {
      * aelteren Servern.
      */
     schluessel?(nutzerId: string, alias?: string): Promise<string | null>;
+    /**
+     * Kennel-Shell: der Key fuer ein Token in einem Kennel — der eigene des Besuchers, sonst der freigegebene des Kennel-Besitzers
+     * (Key-Store: Nutzung besucher, Kennel bestaetigt), serverseitig entschieden und gezaehlt. Fehlt bei aelteren Servern.
+     */
+    schluesselFuerKennel?(
+        kennelId: string,
+        nutzerId: string | null,
+    ): Promise<
+        { wert: string; herkunft: 'eigener' | 'besitzer'; besitzerId?: string } | { grund: 'kein_key' | 'besucher_limit_erreicht' } | null
+    >;
 }
 
-/** Wie `PluginAnfrage` (nur die Teile, die das Plugin liest — den Body liest es bewusst nicht). */
+/** Wie `PluginAnfrage` (nur die Teile, die das Plugin liest — vom Body nur das Feld `kennel`, nie Modell, Zeiten oder Nutzungen). */
 export interface GeminiPluginAnfrage {
     readonly nutzerId: string | null;
+    readonly body?: unknown;
+    /** Quelle der Anfrage (vom Server bestimmt) — nur als Schluessel der Drossel fuer anonyme Besucher. */
+    readonly quelle?: string;
     readonly signal: AbortSignal;
 }
 

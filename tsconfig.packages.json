@@ -189,6 +189,9 @@
     },
     {
       "path": "./packages/dogs-gemini/tsconfig.monorepo.json"
+    },
+    {
+      "path": "./packages/dogs-shell/tsconfig.monorepo.json"
     }
   ]
 }

@@ -37,13 +37,37 @@ export class GeminiRatenlimit {
     zaehle(nutzerId: string): GeminiRatenlimitErgebnis {
         const t = this.jetzt();
         if (this.versuche.size >= KEHREN_AB && t >= this.naechstesKehren) this.kehre(t);
+        const ergebnis = this.pruefe(nutzerId);
+        if (ergebnis.erlaubt) this.buche(nutzerId);
+        return ergebnis;
+    }
+
+    /** Wie `zaehle`, ohne zu zaehlen: ist Platz? (Zwei Eimer erst pruefen, dann gemeinsam buchen.) */
+    pruefe(nutzerId: string): GeminiRatenlimitErgebnis {
+        const t = this.jetzt();
         const liste = this.frische(nutzerId, t);
         const inMinute = liste.filter((z) => z > t - MINUTE_MS);
         if (liste.length >= this.grenzen.proTag) return abgelehnt(liste[liste.length - this.grenzen.proTag] + TAG_MS - t);
         if (inMinute.length >= this.grenzen.proMinute) return abgelehnt(inMinute[inMinute.length - this.grenzen.proMinute] + MINUTE_MS - t);
+        return { erlaubt: true };
+    }
+
+    /** Bucht einen Versuch, ohne zu pruefen (nach einem `pruefe` mit Platz); gibt den Zeitpunkt zurueck (fuer `gibZurueck`). */
+    buche(nutzerId: string): number {
+        const t = this.jetzt();
+        const liste = this.frische(nutzerId, t);
         liste.push(t);
         this.versuche.set(nutzerId, liste);
-        return { erlaubt: true };
+        return t;
+    }
+
+    /** Nimmt einen gebuchten Versuch (Zeitpunkt von `buche`) wieder heraus: der Versuch hat nichts gekostet. */
+    gibZurueck(nutzerId: string, zeitpunkt: number): void {
+        const liste = this.versuche.get(nutzerId);
+        if (!liste) return;
+        const i = liste.indexOf(zeitpunkt);
+        if (i >= 0) liste.splice(i, 1);
+        if (liste.length === 0) this.versuche.delete(nutzerId);
     }
 
     /** Konto geloescht: alles zu diesem Nutzer vergessen. */

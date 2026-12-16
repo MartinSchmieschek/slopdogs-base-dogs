@@ -1,6 +1,6 @@
 {
   "name": "@martinschmieschek/slopdogs-dogs-gemini",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Gemini Live, Stufe 1: Key-Eintrag gemini und eine Route, die aus dem Key des Nutzers ein Kurzzeit-Token (Ephemeral Token) praegt (Plugin `gemini`)",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

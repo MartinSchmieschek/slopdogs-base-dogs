@@ -122,15 +122,19 @@ function ohneGeheimnis(h: Aufbau, a: GeminiPluginAntwort, mitToken = false): voi
     if (!mitToken) assert.ok(!text.includes(h.token), 'das Token steht in einer Fehlerantwort oder im Log');
 }
 
-test('Plugin: Form wie core IDogPlugin — Name gemini, eine Route POST /token mit Pflicht-Anmeldung, an GeminiStatus', () => {
+test('Plugin: Form wie core IDogPlugin — Name gemini, Routen POST /token (Pflicht) und POST /token/besucher (frei), an GeminiStatus', () => {
     assert.equal((GeminiStatus as unknown as { plugin: unknown }).plugin, GEMINI_PLUGIN);
     assert.equal(GEMINI_PLUGIN.version, 1);
     assert.equal(GEMINI_PLUGIN.name, 'gemini');
     assert.match(GEMINI_PLUGIN.name, /^[a-z][a-z0-9]{1,31}$/);
     const h = aufbau();
     const instanz = GEMINI_PLUGIN.erzeuge(h.host);
-    assert.equal(instanz.routen?.length, 1);
-    const [r] = instanz.routen!;
+    assert.equal(instanz.routen?.length, 2);
+    const [r, besucher] = instanz.routen!;
+    assert.deepEqual(
+        { methode: besucher.methode, pfad: besucher.pfad, anmeldung: besucher.anmeldung },
+        { methode: 'POST', pfad: '/token/besucher', anmeldung: 'frei' },
+    );
     assert.deepEqual(
         { methode: r.methode, pfad: r.pfad, anmeldung: r.anmeldung },
         { methode: 'POST', pfad: '/token', anmeldung: 'pflicht' },
@@ -513,4 +517,178 @@ test('host.fetch wird am Host gerufen (ein fetch, das this braucht, funktioniert
     const a = await erzeugeGeminiPlugin(host).routen![0].behandle(anfrage());
     assert.equal(a.status, 200);
     assert.equal(host.aufrufe, 1);
+});
+
+// --- Kennel-Shell: Token fuer einen Kennel (eigener Key zuerst, sonst Besitzer-Key ueber den Server) ---
+
+type Fund =
+    { wert: string; herkunft: 'eigener' | 'besitzer'; besitzerId?: string } | { grund: 'kein_key' | 'besucher_limit_erreicht' } | null;
+
+function mitKennel(fund: () => Fund, opts: { eigeneKeys?: boolean } = {}) {
+    const h = aufbau();
+    const fragen: { kennel: string; nutzerId: string | null }[] = [];
+    h.host.schluesselFuerKennel = async (kennel, nutzerId) => {
+        fragen.push({ kennel, nutzerId });
+        return fund();
+    };
+    if (opts.eigeneKeys === false) h.keys.clear();
+    const p = erzeugeGeminiPlugin(h.host);
+    const route = p.routen!.find((r) => r.pfad === '/token')!;
+    const besucher = p.routen!.find((r) => r.pfad === '/token/besucher')!;
+    return { h, fragen, route, besucher };
+}
+
+function gesendeterKey(h: Aufbau): string {
+    const kopf = new Headers(h.aufrufe[h.aufrufe.length - 1].init.headers);
+    return kopf.get('x-goog-api-key') ?? '';
+}
+
+test('Kennel: eigener Key des Besuchers zuerst — der Server wird nicht gefragt, der Besitzer-Key nie benutzt', async () => {
+    const besitzerKey = neuerKey();
+    const t = mitKennel(() => ({ wert: besitzerKey, herkunft: 'besitzer', besitzerId: 'olga' }));
+    const a = await t.route.behandle(anfrage('alice', { kennel: 'mein-kennel' }));
+    assert.equal(a.status, 200);
+    assert.equal(t.fragen.length, 0, 'der Server wurde gefragt, obwohl der Besucher einen eigenen Key hat');
+    assert.ok(gesendeterKey(t.h) === t.h.key, 'es ging nicht der eigene Key an Google');
+    assert.ok(gesendeterKey(t.h) !== besitzerKey, 'der Besitzer-Key wurde benutzt');
+    assert.deepEqual(Object.keys(feld(a)).sort(), ['ablauf', 'modell', 'token']);
+});
+
+test('Kennel: ohne eigenen Key zieht der freigegebene Besitzer-Key; der Server bekommt Kennel und Nutzer', async () => {
+    const besitzerKey = neuerKey();
+    const t = mitKennel(() => ({ wert: besitzerKey, herkunft: 'besitzer', besitzerId: 'olga' }), { eigeneKeys: false });
+    const a = await t.route.behandle(anfrage('alice', { kennel: 'mein-kennel' }));
+    assert.equal(a.status, 200);
+    assert.deepEqual(t.fragen, [{ kennel: 'mein-kennel', nutzerId: 'alice' }]);
+    assert.ok(gesendeterKey(t.h) === besitzerKey, 'der Besitzer-Key ging nicht an Google');
+    assert.ok(!JSON.stringify(a).includes(besitzerKey), 'der Besitzer-Key steht in der Antwort');
+});
+
+test('Kennel: Besitzer-Key nicht freigegeben oder kein Key → 409 kein_key, nichts an Google', async () => {
+    for (const fund of [null, { grund: 'kein_key' as const }]) {
+        const t = mitKennel(() => fund, { eigeneKeys: false });
+        const a = await t.route.behandle(anfrage('alice', { kennel: 'mein-kennel' }));
+        assert.equal(a.status, 409);
+        assert.equal(feld(a).fehler, 'kein_key');
+        assert.equal(t.h.aufrufe.length, 0);
+    }
+});
+
+test('Kennel: Tageslimit des Besitzer-Keys erreicht → 429 besucher_limit_erreicht, nichts an Google', async () => {
+    const t = mitKennel(() => ({ grund: 'besucher_limit_erreicht' }), { eigeneKeys: false });
+    const a = await t.route.behandle(anfrage('alice', { kennel: 'mein-kennel' }));
+    assert.equal(a.status, 429);
+    assert.equal(feld(a).fehler, 'besucher_limit_erreicht');
+    assert.equal(t.h.aufrufe.length, 0);
+});
+
+test('Kennel: ungueltige Kennel-ID im Body wird wie ohne Kennel behandelt (kein Besitzer-Key)', async () => {
+    const t = mitKennel(() => ({ wert: neuerKey(), herkunft: 'besitzer' }), { eigeneKeys: false });
+    const a = await t.route.behandle(anfrage('alice', { kennel: 'Gross/../x' }));
+    assert.equal(a.status, 409);
+    assert.equal(t.fragen.length, 0);
+});
+
+test('Besucher-Route: anonym — nur mit Kennel, nie ein eigener Key, nur der Besitzer-Key; ohne Kennel 400', async () => {
+    const besitzerKey = neuerKey();
+    const t = mitKennel(() => ({ wert: besitzerKey, herkunft: 'besitzer', besitzerId: 'olga' }));
+    const ohne = await t.besucher.behandle(anfrage(null, {}));
+    assert.equal(ohne.status, 400);
+    assert.equal(feld(ohne).fehler, 'kennel_fehlt');
+    const a = await t.besucher.behandle({ ...anfrage(null, { kennel: 'mein-kennel' }), quelle: 'adresse-1' });
+    assert.equal(a.status, 200);
+    assert.deepEqual(t.fragen, [{ kennel: 'mein-kennel', nutzerId: null }]);
+    assert.ok(gesendeterKey(t.h) === besitzerKey, 'anonym ging nicht der Besitzer-Key an Google');
+    // C9: wer angemeldet ist, nimmt die Sitzungs-Route (eigener Key zuerst); die Besucher-Route weist ihn ab, ohne den Server zu fragen.
+    const vorher = t.fragen.length;
+    const angemeldet = await t.besucher.behandle(anfrage('alice', { kennel: 'mein-kennel' }));
+    assert.equal(angemeldet.status, 409);
+    assert.equal(feld(angemeldet).fehler, 'nutze_token_route');
+    assert.equal(t.fragen.length, vorher);
+});
+
+test('Besucher-Route: Besitzer-Key nicht freigegeben → 409 kein_key; Limit erreicht → 429 besucher_limit_erreicht', async () => {
+    const kein = mitKennel(() => null);
+    assert.equal((await kein.besucher.behandle(anfrage(null, { kennel: 'k' }))).status, 409);
+    const voll = mitKennel(() => ({ grund: 'besucher_limit_erreicht' }));
+    const a = await voll.besucher.behandle(anfrage(null, { kennel: 'k' }));
+    assert.equal(a.status, 429);
+    assert.equal(feld(a).fehler, 'besucher_limit_erreicht');
+});
+
+test('Besucher-Route: Drossel fuer den Besitzer-Key je Quelle (3 je Minute) und je Kennel (20 je Minute)', async () => {
+    const t = mitKennel(() => ({ wert: neuerKey(), herkunft: 'besitzer', besitzerId: 'olga' }));
+    const stati: number[] = [];
+    for (let i = 0; i < 5; i++) stati.push((await t.besucher.behandle({ ...anfrage(null, { kennel: 'k' }), quelle: 'adresse-1' })).status);
+    assert.deepEqual(stati, [200, 200, 200, 429, 429]);
+    // eine andere Quelle ist frei
+    assert.equal((await t.besucher.behandle({ ...anfrage(null, { kennel: 'k' }), quelle: 'adresse-2' })).status, 200);
+});
+
+test('GeminiStatus: die Anmeldung traegt kein besucherErlaubt (C1: Schritt 2 der Base-Dog-Schluessel bleibt zu)', () => {
+    const anm = (GeminiStatus as unknown as { anmeldung: { alias: string; besucherErlaubt?: boolean }[] }).anmeldung[0];
+    assert.equal(anm.alias, 'gemini');
+    assert.equal(anm.besucherErlaubt, undefined);
+});
+
+test('Kennel-IDs mit Grossbuchstaben, Punkt und Unterstrich (A.b_c) gehen durch beide Routen (B5)', async () => {
+    const t = mitKennel(() => ({ wert: neuerKey(), herkunft: 'besitzer', besitzerId: 'olga' }), { eigeneKeys: false });
+    assert.equal((await t.route.behandle(anfrage('alice', { kennel: 'A.b_c' }))).status, 200);
+    assert.equal((await t.besucher.behandle(anfrage(null, { kennel: 'A.b_c' }))).status, 200);
+    assert.deepEqual(
+        t.fragen.map((f) => f.kennel),
+        ['A.b_c', 'A.b_c'],
+    );
+    for (const schlecht of ['.a', 'a/b', 'a%2Fb', ''])
+        assert.equal((await t.besucher.behandle(anfrage(null, { kennel: schlecht }))).status, 400, schlecht);
+});
+
+test('C5: abgelehnte Versuche (kein Key) verbrauchen die Besitzer-Eimer nicht', async () => {
+    let fund: Fund = null;
+    const t = mitKennel(() => fund, { eigeneKeys: false });
+    const q = { quelle: 'adresse-9' };
+    for (let i = 0; i < 3; i++) assert.equal((await t.besucher.behandle({ ...anfrage(null, { kennel: 'k' }), ...q })).status, 409);
+    fund = { wert: neuerKey(), herkunft: 'besitzer', besitzerId: 'olga' };
+    // der Eimer je Quelle fasst 3 Tokens je Minute; die drei Fehlversuche haben keinen davon verbraucht
+    const stati: number[] = [];
+    for (let i = 0; i < 3; i++) stati.push((await t.besucher.behandle({ ...anfrage(null, { kennel: 'k' }), ...q })).status);
+    assert.ok(stati.includes(200) && stati[0] === 200, JSON.stringify(stati));
+});
+
+test('N8: gleichzeitige Anfragen ueberschreiten den Eimer je Quelle nicht (vorgebucht vor dem await); Fehlversuche geben ihren Platz zurueck', async () => {
+    const warte = () => new Promise<void>((r) => setTimeout(r, 15));
+    let fund: Fund = { wert: neuerKey(), herkunft: 'besitzer', besitzerId: 'olga' };
+    const t = mitKennel(() => fund);
+    const alt = t.h.host.schluesselFuerKennel!;
+    t.h.host.schluesselFuerKennel = async (k, n) => {
+        await warte();
+        return alt(k, n);
+    };
+    const q = { quelle: 'adresse-par' };
+    const gleichzeitig = await Promise.all(
+        Array.from({ length: 6 }, () => t.besucher.behandle({ ...anfrage(null, { kennel: 'k' }), ...q })),
+    );
+    const stati = gleichzeitig.map((a) => a.status).sort();
+    assert.deepEqual(stati, [200, 200, 200, 429, 429, 429], 'drei je Minute, auch gleichzeitig');
+    // Fehlversuche (kein Key) bleiben nicht im Eimer haengen
+    fund = null;
+    const t2 = mitKennel(() => fund, { eigeneKeys: false });
+    const alt2 = t2.h.host.schluesselFuerKennel!;
+    t2.h.host.schluesselFuerKennel = async (k, n) => {
+        await warte();
+        return alt2(k, n);
+    };
+    const q2 = { quelle: 'adresse-par2' };
+    const fehl = await Promise.all(Array.from({ length: 3 }, () => t2.besucher.behandle({ ...anfrage(null, { kennel: 'k' }), ...q2 })));
+    assert.deepEqual(
+        fehl.map((a) => a.status),
+        [409, 409, 409],
+    );
+    fund = { wert: neuerKey(), herkunft: 'besitzer', besitzerId: 'olga' };
+    const danach = await Promise.all(Array.from({ length: 3 }, () => t2.besucher.behandle({ ...anfrage(null, { kennel: 'k' }), ...q2 })));
+    assert.deepEqual(
+        danach.map((a) => a.status),
+        [200, 200, 200],
+        'die Fehlversuche haben keinen Platz verbraucht',
+    );
 });
