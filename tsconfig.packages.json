@@ -183,6 +183,12 @@
     },
     {
       "path": "./packages/dogs-drive/tsconfig.monorepo.json"
+    },
+    {
+      "path": "./packages/dogs-telegram/tsconfig.monorepo.json"
+    },
+    {
+      "path": "./packages/dogs-gemini/tsconfig.monorepo.json"
     }
   ]
 }
