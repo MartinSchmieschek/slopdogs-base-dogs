@@ -1,0 +1,62 @@
+/**
+ * =========================================================================
+ *  PLUGIN `gemini` — Kurzzeit-Tokens fuer Gemini Live (Stufe 1)
+ * =========================================================================
+ *
+ * Haengt als `static plugin` an `GeminiStatus`: der Server registriert es nur, wenn dieser Dog in den Base-Dogs der
+ * geladenen Config steht.
+ *
+ *   - routen: POST /api/gemini/token (`anmeldung: 'pflicht'`) — praegt aus dem eigenen Key des Nutzers ein Token
+ *   - vergissNutzer(): Konto geloescht (Ratenlimit-Zaehler)
+ *
+ * Kein Sprach-Client, keine Seite, keine Werkzeuge — das folgt in Stufe 2.
+ */
+
+import { GEMINI_ANFRAGE_TIMEOUT_MS, GEMINI_PLUGIN_NAME, GEMINI_TOKEN_ROUTE } from './konstanten';
+import { GeminiRatenlimit, type GeminiRatenlimitGrenzen } from './ratenlimit';
+import { GeminiTokenDienst } from './tokenDienst';
+import { GeminiTokenPraeger } from './tokenPraeger';
+import { GEMINI_PLUGIN_VERSION, type GeminiDogPlugin, type GeminiPluginHost, type GeminiPluginInstanz } from './typen';
+
+/** Optionen fuer Tests (andere Grenzen, kurze Frist). Der Server ruft `erzeuge(host)` ohne. */
+export interface GeminiPluginOptionen {
+    ratenlimit?: GeminiRatenlimitGrenzen;
+    timeoutMs?: number;
+}
+
+/** Die Instanz samt Dienst (fuer Tests); der Server sieht nur die Felder aus `GeminiPluginInstanz`. */
+export interface GeminiPluginInstanzMitDienst extends GeminiPluginInstanz {
+    readonly dienst: GeminiTokenDienst;
+}
+
+/** Baut die Instanz; je Instanz eigene Zaehler. `erzeuge` des Plugins ruft das ohne Optionen. */
+export function erzeugeGeminiPlugin(host: GeminiPluginHost, optionen: GeminiPluginOptionen = {}): GeminiPluginInstanzMitDienst {
+    const jetzt = (): number => host.now();
+    const dienst = new GeminiTokenDienst(
+        host,
+        new GeminiRatenlimit(jetzt, optionen.ratenlimit),
+        new GeminiTokenPraeger((url, init) => host.fetch(url, init), jetzt, optionen.timeoutMs ?? GEMINI_ANFRAGE_TIMEOUT_MS),
+    );
+    return {
+        dienst,
+        routen: [
+            {
+                methode: 'POST',
+                pfad: GEMINI_TOKEN_ROUTE,
+                anmeldung: 'pflicht',
+                nurSitzung: true,
+                behandle: (anfrage) => dienst.behandle(anfrage),
+            },
+        ],
+        async vergissNutzer(nutzerId: string) {
+            dienst.vergissNutzer(nutzerId);
+        },
+    };
+}
+
+/** `static plugin` an `GeminiStatus`. */
+export const GEMINI_PLUGIN: GeminiDogPlugin = Object.freeze({
+    version: GEMINI_PLUGIN_VERSION as 1,
+    name: GEMINI_PLUGIN_NAME,
+    erzeuge: (host: GeminiPluginHost): GeminiPluginInstanz => erzeugeGeminiPlugin(host),
+});

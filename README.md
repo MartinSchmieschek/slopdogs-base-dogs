@@ -39,6 +39,14 @@ Every package lists `@martinschmieschek/slopdogs-core` as a **peer dependency**;
 - Use the **identical specification** for each of them everywhere it appears. Mixing a Git tag or tarball URL in one place with a registry version in another is two copies.
 - Check: `npm ls @martinschmieschek/slopdogs-core` (and `-geo-pact`, `-dogs-demo`) lists one version, deduped everywhere else.
 
+## Packages with a plugin
+
+A base dog class can carry `static plugin` (core 0.3.9 plugin interface): the server then mounts its routes under `/api/<name>` and gives it a host with its own JSON storage and, server-side only, the plaintext of the user's key for an `apiKey` alias the package declares. Such an alias belongs to the package: dog code (`keys.fetch`) and base dogs of other packages never get it, and it is never used as a visitor key.
+
+- `dogs-drive` — plugin `dateien` (files in the user's own Google Drive).
+- `dogs-telegram` — plugin `telegram`: key `telegram-bot` (your own bot from @BotFather), setup page `/api/telegram/einrichten`, webhook with secret header, chat binding by single-use code; base dogs `TelegramNachricht` (send to your bound chats, only in your own run) and `TelegramEingang` (read the inbox).
+- `dogs-gemini` — plugin `gemini`: key `gemini` (Google AI Studio; EEA, Switzerland and UK only with a paid tier), `POST /api/gemini/token` mints a one-use ephemeral token for Gemini Live; base dog `GeminiStatus`. Stage 1: no voice client yet.
+
 ## Develop
 
 ```bash
