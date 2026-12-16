@@ -6,13 +6,21 @@
  * Haengt als `static plugin` an `GeminiStatus`: der Server registriert es nur, wenn dieser Dog in den Base-Dogs der
  * geladenen Config steht.
  *
- *   - routen: POST /api/gemini/token (`anmeldung: 'pflicht'`) — praegt aus dem eigenen Key des Nutzers ein Token
+ *   - routen: POST /api/gemini/token (`anmeldung: 'pflicht'`) — praegt aus dem eigenen Key des Nutzers ein Token;
+ *             POST /api/gemini/token/besucher (`frei`) — nur mit { kennel }, nur aus dem freigegebenen Besitzer-Key;
+ *             POST /api/gemini/token/besucher (`frei`) — nur mit { kennel }, nur aus dem freigegebenen Besitzer-Key
  *   - vergissNutzer(): Konto geloescht (Ratenlimit-Zaehler)
  *
  * Kein Sprach-Client, keine Seite, keine Werkzeuge — das folgt in Stufe 2.
  */
 
-import { GEMINI_ANFRAGE_TIMEOUT_MS, GEMINI_PLUGIN_NAME, GEMINI_TOKEN_ROUTE } from './konstanten';
+import {
+    GEMINI_ANFRAGE_TIMEOUT_MS,
+    GEMINI_BESITZER_LIMIT_BESUCHER,
+    GEMINI_BESITZER_LIMIT_KENNEL,
+    GEMINI_PLUGIN_NAME,
+    GEMINI_TOKEN_ROUTE,
+} from './konstanten';
 import { GeminiRatenlimit, type GeminiRatenlimitGrenzen } from './ratenlimit';
 import { GeminiTokenDienst } from './tokenDienst';
 import { GeminiTokenPraeger } from './tokenPraeger';
@@ -36,6 +44,10 @@ export function erzeugeGeminiPlugin(host: GeminiPluginHost, optionen: GeminiPlug
         host,
         new GeminiRatenlimit(jetzt, optionen.ratenlimit),
         new GeminiTokenPraeger((url, init) => host.fetch(url, init), jetzt, optionen.timeoutMs ?? GEMINI_ANFRAGE_TIMEOUT_MS),
+        {
+            besucher: new GeminiRatenlimit(jetzt, GEMINI_BESITZER_LIMIT_BESUCHER),
+            kennel: new GeminiRatenlimit(jetzt, GEMINI_BESITZER_LIMIT_KENNEL),
+        },
     );
     return {
         dienst,
@@ -46,6 +58,13 @@ export function erzeugeGeminiPlugin(host: GeminiPluginHost, optionen: GeminiPlug
                 anmeldung: 'pflicht',
                 nurSitzung: true,
                 behandle: (anfrage) => dienst.behandle(anfrage),
+            },
+            {
+                // Kennel-Shell: ein Besucher ohne Anmeldung holt ein Token nur ueber den Besitzer-Key eines Kennels ({ kennel }).
+                methode: 'POST',
+                pfad: GEMINI_TOKEN_ROUTE + '/besucher',
+                anmeldung: 'frei',
+                behandle: (anfrage) => dienst.behandle(anfrage, true),
             },
         ],
         async vergissNutzer(nutzerId: string) {

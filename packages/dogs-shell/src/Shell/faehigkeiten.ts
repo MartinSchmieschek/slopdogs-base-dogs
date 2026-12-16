@@ -1,0 +1,61 @@
+/**
+ * Die Faehigkeiten, die eine Kennel-Seite ueber die Shell anfragen kann. Genau diese Namen kennt auch der Server
+ * (Feld `shellFaehigkeiten` am Kennel); alles andere wird abgewiesen.
+ */
+export const SHELL_FAEHIGKEITEN = [
+    'microphone',
+    'camera',
+    'screen',
+    'datei',
+    'zwischenablage',
+    'benachrichtigung',
+    'wachhalten',
+    'vollbild',
+    'standort',
+    'token:gemini',
+] as const;
+
+export type ShellFaehigkeit = (typeof SHELL_FAEHIGKEITEN)[number];
+
+export const SHELL_KENNEL_ID_RX = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+/** Nur bekannte Namen, ohne Doppelte, in fester Reihenfolge. */
+export function filtereFaehigkeiten(roh: readonly unknown[]): ShellFaehigkeit[] {
+    return SHELL_FAEHIGKEITEN.filter((f) => roh.includes(f));
+}
+
+/** Permissions-Policy-Funktionen je Faehigkeit; was der Kennel nicht angemeldet hat, steht auf `()` (aus). */
+const POLICY: Readonly<Record<ShellFaehigkeit, readonly string[]>> = {
+    microphone: ['microphone'],
+    camera: ['camera'],
+    screen: ['display-capture'],
+    datei: [],
+    zwischenablage: ['clipboard-read', 'clipboard-write'],
+    benachrichtigung: [],
+    wachhalten: ['screen-wake-lock'],
+    vollbild: ['fullscreen'],
+    standort: ['geolocation'],
+    'token:gemini': [],
+};
+const ALLE_POLICY = [...new Set(Object.values(POLICY).flat())];
+/** Weitere maechtige Browser-Funktionen: die Shell-Seite braucht keine, also fest aus (leere Liste), nie angemeldet. */
+const IMMER_AUS = [
+    'payment',
+    'usb',
+    'serial',
+    'hid',
+    'bluetooth',
+    'midi',
+    'publickey-credentials-get',
+    'publickey-credentials-create',
+    'xr-spatial-tracking',
+    'idle-detection',
+    'local-fonts',
+    'window-management',
+];
+
+/** Der Wert des Kopfes `Permissions-Policy`: angemeldet = `(self)`, sonst `()`. */
+export function permissionsPolicy(faehigkeiten: readonly ShellFaehigkeit[]): string {
+    const an = new Set(faehigkeiten.flatMap((f) => POLICY[f]));
+    return [...ALLE_POLICY.map((name) => `${name}=${an.has(name) ? '(self)' : '()'}`), ...IMMER_AUS.map((name) => `${name}=()`)].join(', ');
+}
