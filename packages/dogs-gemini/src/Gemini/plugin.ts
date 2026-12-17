@@ -13,9 +13,13 @@
  *             dem Besitzer-Key, nur wenn der Besitzer ihn fuer Besucher freigegeben und den Kennel bestaetigt hat (Server,
  *             `host.schluesselFuerKennel`); immer kurze Laufzeit (10 Minuten) und gewichtete Limits je Quelle, je Quelle und
  *             Kennel, je Kennel
+ *             GET/PUT /api/gemini/notbremse, POST /api/gemini/notbremse/entriegeln — die Notbremse des Nutzers (`notbremse.ts`)
+ *   - werkzeuge: gemini_notbremse (nur lesen)
+ *   - Limits: der Besitzer mit eigenem Key im eigenen, sicheren Kennel nur `GEMINI_EIGEN_SICHER_LIMIT` (Minute) und seine Notbremse;
+ *             alle anderen wie bisher. Jede 429-Antwort traegt `bremse` (wer gebremst hat) und, wo bekannt, `wartenSekunden`
  *   - vergissNutzer(): Konto geloescht (Ratenlimit-Zaehler)
  *
- * Kein Sprach-Client, keine Seite, keine Werkzeuge — das folgt in Stufe 2.
+ * Kein Sprach-Client und keine Seite — das folgt in Stufe 2.
  */
 
 import {
@@ -25,6 +29,7 @@ import {
     GEMINI_PLUGIN_NAME,
     GEMINI_TOKEN_ROUTE,
 } from './konstanten';
+import { geminiNotbremseRouten, geminiNotbremseWerkzeug } from './notbremse';
 import { GeminiRatenlimit, type GeminiRatenlimitGrenzen } from './ratenlimit';
 import { GeminiTokenDienst } from './tokenDienst';
 import { GeminiTokenPraeger } from './tokenPraeger';
@@ -55,6 +60,7 @@ export function erzeugeGeminiPlugin(host: GeminiPluginHost, optionen: GeminiPlug
     );
     return {
         dienst,
+        werkzeuge: [geminiNotbremseWerkzeug(dienst.notbremse)],
         routen: [
             {
                 methode: 'POST',
@@ -70,6 +76,8 @@ export function erzeugeGeminiPlugin(host: GeminiPluginHost, optionen: GeminiPlug
                 anmeldung: 'frei',
                 behandle: (anfrage) => dienst.behandle(anfrage, true),
             },
+            // Notbremse: GET Stand, PUT Einstellungen, POST entriegeln (die schreibenden nur Sitzung und eigener Origin).
+            ...geminiNotbremseRouten(dienst.notbremse, host),
         ],
         async vergissNutzer(nutzerId: string) {
             dienst.vergissNutzer(nutzerId);

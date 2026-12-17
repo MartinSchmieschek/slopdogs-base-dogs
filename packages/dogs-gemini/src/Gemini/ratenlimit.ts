@@ -23,7 +23,7 @@ const KEHREN_AB = 1000;
 export interface GeminiRatenlimitGrenzen {
     /** Anfragen je Minute. */
     readonly proMinute: number;
-    /** Einheiten je 24 Stunden. */
+    /** Einheiten je 24 Stunden (`Infinity`: kein Tagesfenster). */
     readonly proTag: number;
 }
 
@@ -33,12 +33,21 @@ export interface GeminiRatenlimitBeleg {
     readonly gewicht: number;
 }
 
+/** Welches Fenster abgelehnt hat: das Minutenfenster (Anfragen) oder das Tagesfenster (Einheiten). */
+export type GeminiRatenlimitFenster = 'minute' | 'tag';
+
+/** Eine Ablehnung: Wartezeit in Sekunden und das Fenster, das voll ist. */
+export interface GeminiRatenlimitAblehnung {
+    readonly erlaubt: false;
+    readonly wartenSekunden: number;
+    readonly fenster: GeminiRatenlimitFenster;
+}
+
 /** Ergebnis einer Pruefung: Platz oder abgelehnt mit Wartezeit in Sekunden. */
-export type GeminiRatenlimitErgebnis = { readonly erlaubt: true } | { readonly erlaubt: false; readonly wartenSekunden: number };
+export type GeminiRatenlimitErgebnis = { readonly erlaubt: true } | GeminiRatenlimitAblehnung;
 
 /** Ergebnis von `zaehle`: bei Platz mit dem Beleg der Buchung (fuer `nachbuchen` und `gibZurueck`). */
-export type GeminiRatenlimitBuchung =
-    { readonly erlaubt: true; readonly beleg: GeminiRatenlimitBeleg } | { readonly erlaubt: false; readonly wartenSekunden: number };
+export type GeminiRatenlimitBuchung = { readonly erlaubt: true; readonly beleg: GeminiRatenlimitBeleg } | GeminiRatenlimitAblehnung;
 
 /** Gewicht eines Tokens im Tagesfenster: `ceil(Lebensdauer / Einheit)` (30 min = 6, 10 min = 2), mindestens 1. */
 export function geminiTokenGewicht(lebensdauerMs: number): number {
@@ -78,7 +87,7 @@ export class GeminiRatenlimit {
         if (!tag.erlaubt) return tag;
         const inMinute = liste.filter((e) => e.zeitpunkt > t - MINUTE_MS);
         if (inMinute.length >= this.grenzen.proMinute) {
-            return abgelehnt(inMinute[inMinute.length - this.grenzen.proMinute].zeitpunkt + MINUTE_MS - t);
+            return abgelehnt(inMinute[inMinute.length - this.grenzen.proMinute].zeitpunkt + MINUTE_MS - t, 'minute');
         }
         return { erlaubt: true };
     }
@@ -104,7 +113,7 @@ export class GeminiRatenlimit {
         const t = this.jetzt();
         const liste = this.frische(schluessel, t);
         const eintrag = liste.find((e) => e === beleg);
-        if (!eintrag) return abgelehnt(MINUTE_MS);
+        if (!eintrag) return abgelehnt(MINUTE_MS, 'minute');
         if (plus <= 0) {
             eintrag.gewicht = Math.max(1, eintrag.gewicht + plus);
             return { erlaubt: true };
@@ -147,14 +156,15 @@ export class GeminiRatenlimit {
         if (ueber <= 0) return { erlaubt: true };
         for (const e of liste) {
             ueber -= e.gewicht;
-            if (ueber <= 0) return abgelehnt(e.zeitpunkt + TAG_MS - t);
+            if (ueber <= 0) return abgelehnt(e.zeitpunkt + TAG_MS - t, 'tag');
         }
-        return abgelehnt(TAG_MS);
+        return abgelehnt(TAG_MS, 'tag');
     }
 
-    /** Die Buchungen der letzten 24 Stunden; aeltere fallen weg (dieselben Eintraege, eine neue Liste). */
+    /** Die Buchungen im laengsten Fenster (24 Stunden, ohne Tagesfenster nur die Minute); aeltere fallen weg (dieselben Eintraege, eine neue Liste). */
     private frische(schluessel: string, t: number): Eintrag[] {
-        return (this.versuche.get(schluessel) ?? []).filter((e) => e.zeitpunkt > t - TAG_MS);
+        const fenster = Number.isFinite(this.grenzen.proTag) ? TAG_MS : MINUTE_MS;
+        return (this.versuche.get(schluessel) ?? []).filter((e) => e.zeitpunkt > t - fenster);
     }
 
     private kehre(t: number): void {
@@ -173,6 +183,6 @@ function summe(liste: readonly Eintrag[]): number {
     return s;
 }
 
-function abgelehnt(wartenMs: number): { readonly erlaubt: false; readonly wartenSekunden: number } {
-    return { erlaubt: false, wartenSekunden: Math.max(1, Math.ceil(wartenMs / 1000)) };
+function abgelehnt(wartenMs: number, fenster: GeminiRatenlimitFenster): GeminiRatenlimitAblehnung {
+    return { erlaubt: false, wartenSekunden: Math.max(1, Math.ceil(wartenMs / 1000)), fenster };
 }

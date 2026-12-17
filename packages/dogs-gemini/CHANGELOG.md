@@ -1,5 +1,88 @@
 # @martinschmieschek/slopdogs-dogs-gemini
 
+## 0.3.0
+
+Proposed version: **0.3.0** (minor). The package is in 0.x. Under semver and changesets a minor bump marks new behaviour and new
+public API, and this release brings both. New behaviour: the owner path gets different limits, and every user gets an emergency brake
+he sets himself. New API: the routes GET/PUT `/api/gemini/notbremse` and POST `/api/gemini/notbremse/entriegeln`, the MCP tool
+`gemini_notbremse`, the class `GeminiNotbremse` and its types, the constants `GEMINI_EIGEN_SICHER_LIMIT` and `GEMINI_NOTBREMSE*`, the
+types `GeminiBremse` and `GeminiRatenlimitAblehnung`, and the new required field `fenster` on every rejection returned by
+`GeminiRatenlimit`, so code that builds such a rejection itself no longer compiles. The token JSON contract only grows (`fehler` codes
+and status codes are unchanged), so callers such as dogs-shell 0.2.0 keep working.
+
+### Minor Changes
+
+- **The owner at home gets his own limits instead of the per-user limit.** This covers the signed-in owner with his own `gemini` key
+  in his own, safe kennel: a request with `{ kennel }` for which `host.kennelEigenSicher` answers `true` (the condition for the
+  30-minute token, and it stays fail-safe). He pays through his own Google quota, so Google's 429 (`gemini_kontingent`) is the normal
+  limit there. As guards against loops there are a minute window of **12** requests (`GEMINI_EIGEN_SICHER_LIMIT`, no daily window)
+  and his emergency brake (below). Before, he had the per-user bucket: 6 per minute, and 60 units per day = 10 long tokens. Each
+  voice change in gemini-gespraech is a new token, so ten changes used up the day.
+    - Order for a signed-in request with `{ kennel }`: the account-mark check (unchanged), then the minute window (one bucket per
+      user), then the own key (`host.schluessel`), then `host.kennelEigenSicher` (asked only when there is an own key, once per
+      request), and only on the owner path then the emergency brake. For the owner path that is the whole limit: nothing goes into the per-user bucket, so use at
+      home does not drain the user's budget for foreign kennels, and a full per-user bucket does not block him at home. After that
+      comes the `ohneKarte` check (unchanged), then a 30-minute token.
+    - Everyone else takes the old path with unchanged numbers: 6/min and 60 units/day per user or source, the owner-key buckets
+      3/min and 10/day per visitor and kennel, and 20/min and 200/day per kennel. This also covers the own key in a foreign or
+      unsafe kennel, a host without `kennelEigenSicher` or one that throws, the owner without an own key, visitors, and requests
+      without `kennel`. The minute window also limits the two host lookups, which now happen before the per-user bucket: at most
+      12 per user and minute (that is the only bound for them; the per-user bucket behind them is unchanged). An empty own key
+      counts as none (the owner key steps in, as before). When the minute window is full, the answer is `429 slopdogs_minute` with
+      its wait, also when the per-user bucket behind it is full too.
+    - Small changes in order on the signed-in kennel path, both only for broken hosts: `host.schluessel` is asked before the
+      per-user bucket, so if it throws, `503 nicht_verfuegbar` now comes before a `429`. `kennelEigenSicher` is now also asked for
+      an own key whose token turns out short; before, the same single call came after the bucket.
+- **Emergency brake (`notbremse`), set by the user.** A daily bucket per signed-in user that counts units (1 unit = 5 minutes of
+  token lifetime) on the owner path only: every request there costs 1 unit, with the 30-minute token 6 in all (without a token it
+  falls back to 1). With the default of **500** units that is about 83 conversation starts before it engages. Requests in foreign
+  or unsafe kennels count in the per-user bucket as before and never touch the brake, so a foreign kennel can neither trip it nor
+  set it to "button only". It releases itself **at most once in 24 hours**: if it trips again within 24 hours of
+  releasing itself, only the button releases it (`wartenSekunden` then stays out, the state shows `erneutGezogen: true`). A page that
+  loops therefore gets at most twice the limit (with the default about 166 long tokens), then it stands until the user acts.
+    - When it trips, every such request gets `429 { fehler: 'ratenlimit', bremse: 'notbremse', grenze, wartenSekunden?,
+      entriegelnPfad, einstellenPfad }`. It stays engaged until it is released, even when the 24 hours would make room: by itself
+      after `entriegelnNachMinuten` (default **60**; then `wartenSekunden` and `retry-after` say when, at most once in 24 hours as
+      above), or, with `0`, only by the button (no `wartenSekunden`, no `retry-after`). Releasing empties the bucket. The button and
+      saving lift the lock but keep the time of the last self-release, so within those 24 hours a new trip again waits for the button.
+    - It only ever answers on the owner path, so its `grenze` and wait reach only the user's own safe kennel; and since that path
+      skips the per-user bucket, the brake is then the lock that matters.
+    - Settings (`GEMINI_NOTBREMSE`): `grenze` a whole number from 30 to 5000 or `null` (off: only the daily bucket goes, the minute
+      window of 12 stays, and Google bills every token), `entriegelnNachMinuten` 0 to 1440. They live in the plugin storage of the
+      user (`host.speicher`, core 0.3.9), are read again after 60 s at most, and saving lifts an engaged brake (the next request
+      measures again). A read that started before a save never overwrites the saved value in the cache, and a read error or an
+      invalid stored value keeps the last value read (the default only when there is none), so an error never loosens the brake. Without storage (older server) the default holds and saving answers 503. The counters stay in the memory of
+      the process; a restart releases the brake.
+    - Routes under `/api/gemini`: GET `/notbremse` (`pflicht`) returns `{ einstellung, verbraucht, gesperrt, gesperrtSeit,
+      entriegeltUm, speicherbar }`; PUT `/notbremse` (settings, answers 400 `grenze_ungueltig` / `entriegeln_ungueltig` /
+      `einstellung_fehlt`) and POST `/notbremse/entriegeln` (`{ entriegelt }` plus the state) are `pflicht` and `nurSitzung`, and
+      they accept a request only when `Origin` is the own origin (the server's base or the `host` header) **and** `sec-fetch-site`
+      is `same-origin`; otherwise `403 herkunft_abgelehnt`, in every mode. This is stricter than the server's same-origin guard,
+      which lets requests without both headers through. A kennel page (sandbox, `Origin: null`) never gets through, and the user
+      releases only his own bucket. Releasing is meant for the account page (Keys & connections) only; the kennel shell never calls
+      it. Two limits: in local mode (no sign-in) any process in the LAN can set both headers itself, so "only the account page" does
+      not hold there; and behind the `ng serve` dev proxy (own port, `Host` rewritten) the origin does not match — test it through
+      the server port.
+    - MCP tool `gemini_notbremse`: read only (state, settings, an explanation of the values).
+- **Every 429 says who braked.** New field `bremse` (type `GeminiBremse`), and `wartenSekunden` where it is known (the same number
+  as the `retry-after` header). `fehler` stays as it was, so older readers keep working:
+
+    | `fehler` | `bremse` | `wartenSekunden` / `retry-after` | When |
+    | --- | --- | --- | --- |
+    | `ratenlimit` | `slopdogs_minute` | yes | minute window per user or source, or the minute window before the host lookups |
+    | `ratenlimit` | `slopdogs_tag` | yes | daily window per user or source (also when the token's weight does not fit any more) |
+    | `ratenlimit` | `notbremse` | only with auto release | the user's emergency brake (owner path only); also carries `grenze`, `entriegelnPfad`, `einstellenPfad` |
+    | `ratenlimit` | `besitzer_limit` | yes | the owner-key buckets (per visitor and kennel, per kennel; minute or day) |
+    | `besucher_limit_erreicht` | `besitzer_limit` | no | the owner's own daily limit for visitors on his key (counted by the server) |
+    | `gemini_kontingent` | `google` | no | Google answered 429. Google's answer is still never read; no header of it is passed on |
+
+    `GeminiRatenlimit.pruefe`, `zaehle` and `nachbuchen` name the full window in a rejection (`fenster: 'minute' | 'tag'`, type
+    `GeminiRatenlimitAblehnung`). A `proTag` of `Infinity` means no daily window; such a bucket then keeps only the last minute of
+    bookings in memory.
+- dogs-shell 0.2.0 passes only `fehler` on to the page (as `shell:abgelehnt { grund, detail: 'HTTP 429' }`). `bremse`,
+  `wartenSekunden` and `grenze` only reach the page once the shell passes them through.
+- `vergissNutzer` also forgets the minute window and the brake.
+
 ## 0.2.1
 
 ### Patch Changes

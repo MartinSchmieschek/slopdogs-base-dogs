@@ -57,6 +57,14 @@ export interface GeminiPluginHost {
      * nicht geprueft.
      */
     shellStartPruefen?(kennelId: string, nutzerId: string | null, pruefung: GeminiStartPruefung): Promise<GeminiStartUrteil>;
+    /** core 0.3.9: der Speicher dieses Plugins fuer diesen Nutzer (hier: die Einstellungen der Notbremse). Fehlt bei aelteren Servern. */
+    speicher?(nutzerId: string): GeminiPluginSpeicher;
+}
+
+/** Wie `IPluginSpeicher` (nur `get` und `set`). */
+export interface GeminiPluginSpeicher {
+    get(schluessel: string): Promise<unknown>;
+    set(schluessel: string, wert: unknown): Promise<void>;
 }
 
 /** Wie `ShellStartPruefung` in dogs-shell: Marke und Schluessel nur in ihrer Form, sonst fehlen sie. */
@@ -80,6 +88,8 @@ export interface GeminiPluginAnfrage {
     /** Quelle der Anfrage (vom Server bestimmt) — nur als Schluessel der Drossel fuer anonyme Besucher. */
     readonly quelle?: string;
     readonly signal: AbortSignal;
+    /** Ein Kopf der Anfrage (Notbremse: `origin`, `sec-fetch-site`, `host`). Fehlt nur in alten Tests. */
+    kopf?(name: string): string | undefined;
 }
 
 /** Wie `PluginAntwort`. */
@@ -99,8 +109,20 @@ export interface GeminiPluginRoute {
     behandle(anfrage: GeminiPluginAnfrage): Promise<GeminiPluginAntwort>;
 }
 
+/** Wie `PluginWerkzeugErgebnis`. */
+export type GeminiWerkzeugErgebnis = { readonly ok: true; readonly daten: unknown } | { readonly ok: false; readonly fehler: string };
+
+/** Wie `PluginWerkzeug` (MCP). */
+export interface GeminiPluginWerkzeug {
+    readonly name: string;
+    readonly description: string;
+    readonly inputSchema: Readonly<Record<string, unknown>>;
+    behandle(args: Readonly<Record<string, unknown>>, aufrufer: { readonly nutzerId: string | null }): Promise<GeminiWerkzeugErgebnis>;
+}
+
 /** Wie `IPluginInstanz`. */
 export interface GeminiPluginInstanz {
+    readonly werkzeuge?: readonly GeminiPluginWerkzeug[];
     readonly routen?: readonly GeminiPluginRoute[];
     vergissNutzer?(nutzerId: string): Promise<void>;
 }

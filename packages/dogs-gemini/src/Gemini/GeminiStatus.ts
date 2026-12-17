@@ -13,7 +13,16 @@
 
 import { Dog, type IHuntingDog } from '@martinschmieschek/slopdogs-core';
 import { GEMINI_PLUGIN } from './plugin';
-import { GEMINI_ALIAS, GEMINI_DOMAIN, GEMINI_KEY_PFAD, GEMINI_MODELL, GEMINI_TOKEN_PFAD } from './konstanten';
+import {
+    GEMINI_ALIAS,
+    GEMINI_DOMAIN,
+    GEMINI_EIGEN_SICHER_LIMIT,
+    GEMINI_KEY_PFAD,
+    GEMINI_MODELL,
+    GEMINI_NOTBREMSE,
+    GEMINI_NOTBREMSE_EINSTELLEN_PFAD,
+    GEMINI_TOKEN_PFAD,
+} from './konstanten';
 import type { GeminiApiKeyAnmeldung, GeminiDogPlugin, GeminiLaufKontext, GeminiLuecke } from './typen';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -68,7 +77,13 @@ export class GeminiStatus extends Dog<GeminiStatusErgebnis> {
         `ephemeral token for ${GEMINI_MODELL} (one session per token): valid 30 minutes without kennel or in the runner's own confirmed ` +
         'kennel without foreign code, otherwise 10 minutes (owner key, foreign or unconfirmed kennel); a session must start within 1 minute, ' +
         'reconnecting with the same token works until ablauf; never store, log or share it. Daily limits count 5-minute units (a 30-minute ' +
-        'token costs 6, a 10-minute token 2). Errors: 409 kein_schluessel (keyPfad), 429 ratenlimit (retry-after) or gemini_kontingent, ' +
+        'token costs 6, a 10-minute token 2); the owner with the own key in the own confirmed kennel has ' +
+        `${GEMINI_EIGEN_SICHER_LIMIT.proMinute} per minute and his own emergency brake instead (units per 24 hours, default ` +
+        `${GEMINI_NOTBREMSE.grenzeStandard}, set on ${GEMINI_NOTBREMSE_EINSTELLEN_PFAD}; read it with gemini_notbremse). ` +
+        'Errors: 409 kein_schluessel (keyPfad), 429 ratenlimit (retry-after) or gemini_kontingent — every 429 names in bremse who braked ' +
+        '(slopdogs_minute, slopdogs_tag, notbremse, besitzer_limit, google) and, where known, wartenSekunden (notbremse carries grenze ' +
+        'and its wait; it counts only the own safe kennel with the own key, and it releases itself at most once in 24 hours, otherwise only ' +
+        'the user in his settings under Keys can release it), ' +
         '502 gemini_abgelehnt/gemini_nicht_erreichbar/' +
         'gemini_antwort_ungueltig, 503 nicht_verfuegbar. Never put an API key into dog code or a page.';
 

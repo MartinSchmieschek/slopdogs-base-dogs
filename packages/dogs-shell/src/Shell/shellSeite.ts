@@ -30,7 +30,8 @@
  *   Kennel -> Shell (window): shell:hallo; vom Server-Skript: shell:dokument, shell:geladen, shell:weg, shell:titel { titel }
  *   Kennel -> Shell (Port):   shell:anfrage { faehigkeit, optionen? }, shell:stopp { faehigkeit }, shell:antwort { sdp }, shell:ice { ice },
  *                             shell:griff { ecke: 'oben-rechts' | 'oben-links' } (anderes wird ignoriert), shell:anmeldung
- *   Shell -> Kennel (Port):   shell:bereit { faehigkeit, ... }, shell:abgelehnt { faehigkeit, grund }, shell:beendet { faehigkeit, grund? },
+ *   Shell -> Kennel (Port):   shell:bereit { faehigkeit, ... }, shell:abgelehnt { faehigkeit, grund, detail?, bremse?, wartenSekunden?, grenze? },
+ *                             (Notbremse: Wartezeit und Grenze nur im eigenen, sicheren Kennel), shell:beendet { faehigkeit, grund? },
  *                             shell:angebot { sdp }, shell:ice { ice }, shell:anmeldung { angemeldet }
  *   Shell -> Kennel (window): shell:hallo-antwort { faehigkeiten } + Port
  *
@@ -811,10 +812,14 @@ export const SHELL_SKRIPT = String.raw`(function () {
     if (n === 'NotFoundError' || n === 'OverconstrainedError') return 'kein_geraet';
     return 'fehler';
   }
-  function ablehnen(f, grund, detail) {
+  function ablehnen(f, grund, detail, bremse) {
     // Nur beim Kippen umbauen: eine Schleife von Anfragen ohne Anmeldung baute sonst das Menue (und seine Sperre) alle paar ms neu.
     if (grund === 'anmeldung_noetig' && !istAngemeldet && !anmeldenNoetig) { anmeldenNoetig = true; punkte(); menueNeu(); }
-    sende({ typ: 'shell:abgelehnt', faehigkeit: f, grund: grund, detail: detail });
+    var m = { typ: 'shell:abgelehnt', faehigkeit: f, grund: grund, detail: detail };
+    if (bremse && bremse.bremse) m.bremse = bremse.bremse;
+    if (bremse && bremse.wartenSekunden !== undefined) m.wartenSekunden = bremse.wartenSekunden;
+    if (bremse && bremse.grenze !== undefined) m.grenze = bremse.grenze;
+    sende(m);
   }
   function ruhe(f) { var z = zustand[f]; if (z) z.bittet = false; punkte(); }
   function aktualisiere(f) { var z = zustand[f]; if (z.aktiv) z.bittet = false; punkte(); menueNeu(); }
@@ -915,8 +920,28 @@ export const SHELL_SKRIPT = String.raw`(function () {
       var grund = err && err.grund;
       if (grund === 'konto_gewechselt') { kontoGewechselt(); return; }
       if (grund === 'karte_noetig') { zurKarte(f); return; }
-      ruhe(f); ablehnen(f, grund || grundVon(err), err && err.name);
+      ruhe(f); ablehnen(f, grund || grundVon(err), err && err.name, err && err.bremse);
     });
+  }
+  // Wer bei einer Ablehnung der Token-Route gebremst hat (dogs-gemini): nur bekannte Werte; die Wartezeit als Ganzzahl 0..86400 aus
+  // dem Feld, sonst aus retry-after (nur Sekunden), sonst keine; an den Kennel nur auf volle Minuten aufgerundet (er soll nicht
+  // sekundengenau erfahren, wann der Besucher sein aeltestes Token holte). Bei der Notbremse (vom Nutzer eingestellt) nur im eigenen,
+  // sicheren Kennel dazu ihre Grenze in Einheiten und die Wartezeit; in jedem anderen Kennel nur die bremse — Grenze, Frist und ihr Fehlen
+  // waeren die Einstellungen des Besuchers. Ohne Wartezeit entriegelt sie nur der Nutzer selbst auf der Kontoseite — die Shell ruft dafuer
+  // nichts auf, keine Seite kann sie loesen. Nichts sonst aus der Antwort geht an den Kennel.
+  var BREMSEN = ['slopdogs_minute', 'slopdogs_tag', 'notbremse', 'besitzer_limit', 'google'];
+  function sekunden(wert) { return typeof wert === 'number' && Math.floor(wert) === wert && wert >= 0 && wert <= 86400 ? wert : null; }
+  function tokenBremse(j, r) {
+    var aus = {};
+    if (j && BREMSEN.indexOf(j.bremse) >= 0) aus.bremse = j.bremse;
+    if (aus.bremse === 'notbremse' && !eigenSicher) return aus;
+    var w = sekunden(j && j.wartenSekunden);
+    var kopf = r.headers && typeof r.headers.get === 'function' ? r.headers.get('retry-after') : null;
+    if (w === null && typeof kopf === 'string' && /^\s*\d{1,5}\s*$/.test(kopf)) w = sekunden(Number(kopf));
+    if (w !== null) aus.wartenSekunden = Math.min(86400, Math.ceil(w / 60) * 60);
+    var g = j && j.grenze;
+    if (aus.bremse === 'notbremse' && typeof g === 'number' && Math.floor(g) === g && g >= 1 && g <= 100000) aus.grenze = g;
+    return aus;
   }
   function tokenHolen(auto) {
     // Angemeldet: Sitzungs-Route (eigener Key, sonst Besitzer-Key). Anonym: Besucher-Route, nur Besitzer-Key des Kennels. Konto und
@@ -929,7 +954,7 @@ export const SHELL_SKRIPT = String.raw`(function () {
           // Die Sitzung ist weg, die Seite war angemeldet: abgemeldet oder abgelaufen, wie ein Kontowechsel.
           if (r.status === 401 && istAngemeldet) throw { grund: 'konto_gewechselt', name: 'HTTP 401' };
           var grund = r.status === 401 ? 'anmeldung_noetig' : (j && typeof j.fehler === 'string' ? j.fehler : 'fehler');
-          throw { grund: grund, name: 'HTTP ' + r.status };
+          throw { grund: grund, name: 'HTTP ' + r.status, bremse: tokenBremse(j, r) };
         });
       });
   }
