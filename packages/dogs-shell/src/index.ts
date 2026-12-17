@@ -5,6 +5,7 @@
 
 export * from './Shell/typen';
 export * from './Shell/faehigkeiten';
+export * from './Shell/kopf';
 export * from './Shell/shellSeite';
 export * from './Shell/routen';
 export * from './Shell/plugin';

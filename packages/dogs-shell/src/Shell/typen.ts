@@ -13,9 +13,36 @@ import type { ShellKennelInfo } from './shellSeite';
 /** Wie `DOG_PLUGIN_VERSION` in core. */
 export const SHELL_PLUGIN_VERSION = 1;
 
+/**
+ * Protokoll zwischen Server und Shell-Plugin an `POST /intern/seite/:kennelId` (Body `{ srcdoc, marke, protokoll }`, Antwort
+ * `json: { protokoll }`). Nur bei Gleichstand gibt es die Shell; sonst liefert der Server den Kennel roh mit Sandbox.
+ * 2 = Bindung per Marke mit `shell:geladen`, Links per `<base target=_top>`, Konto-Marke und `eigenSicher` in der Auskunft.
+ */
+export const SHELL_PROTOKOLL = 2;
+
+/**
+ * Was ein Start ohne Karte (oder eine Token-Anfrage) dem Server zeigt: die Konto-Marke und den Erlaubnis-Schluessel der Seite (beide nur
+ * in der Form von SHELL_ERLAUBNIS_RX, sonst fehlen sie), ob ohne Karte gestartet wird und welche Faehigkeit.
+ */
+export interface ShellStartPruefung {
+    readonly konto?: string;
+    readonly erlaubnis?: string;
+    readonly ohneKarte: boolean;
+    readonly faehigkeit: string;
+}
+
+/**
+ * Das Urteil des Servers: `ok`; `konto_gewechselt` = die Konto-Marke passt nicht zur Sitzung (anderes Konto, abgemeldet, abgelaufen);
+ * `karte_noetig` = ohne Karte nicht mehr gedeckt (Erlaubnis-Schluessel veraltet: Besitzer, Faehigkeiten, Editoren, Besucher; Gemini mit
+ * eigenem Key nicht mehr eigen und sicher).
+ */
+export type ShellStartUrteil = 'ok' | 'konto_gewechselt' | 'karte_noetig';
+
 /** Wie `IPluginHost`, nur was die Shell nutzt. `shellKennel` ist neu (Server mit Feld `shellFaehigkeiten`); fehlt es, gilt jeder Kennel als nicht angemeldet. */
 export interface ShellPluginHost {
     shellKennel?(kennelId: string, nutzerId: string | null): Promise<ShellKennelInfo | null>;
+    /** Frisch gerechnet (nie aus einem Merk-Speicher). Fehlt (aelterer Server) oder wirft: ein Start ohne Karte gilt als `karte_noetig`. */
+    shellStartPruefen?(kennelId: string, nutzerId: string | null, pruefung: ShellStartPruefung): Promise<ShellStartUrteil>;
 }
 
 /** Wie `PluginAnfrage`, nur die genutzten Felder. */

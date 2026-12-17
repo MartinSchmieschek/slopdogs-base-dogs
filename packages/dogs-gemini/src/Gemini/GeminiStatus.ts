@@ -44,7 +44,7 @@ export class GeminiStatus extends Dog<GeminiStatusErgebnis> {
             wozu: 'Kurzzeit-Tokens fuer Gemini-Live-Gespraeche aus deinem eigenen Key praegen',
             titel: 'Google Gemini',
             beschreibung:
-                'Dein API-Key aus Google AI Studio. SlopDogs praegt daraus nur kurzlebige Einmal-Tokens fuer Gespraeche mit Gemini Live; der Key selbst verlaesst den Server nie.',
+                'Dein API-Key aus Google AI Studio. SlopDogs praegt daraus nur kurzlebige Einmal-Tokens fuer Gespraeche mit Gemini Live (je Token eine Sitzung: 30 Minuten im eigenen Kennel ohne fremden Code, sonst 10 Minuten); der Key selbst verlaesst den Server nie.',
             hinweis:
                 'Im EWR, in der Schweiz und im Vereinigten Königreich nur mit bezahlter Stufe (Paid Services) nutzen — im kostenlosen Tarif darf Google Ein- und Ausgaben auswerten.',
             bezugUrl: 'https://aistudio.google.com/app/apikey',
@@ -65,8 +65,11 @@ export class GeminiStatus extends Dog<GeminiStatusErgebnis> {
         'fremde_dogs, nicht_bestaetigt (with bestaetigenPfad when the server names it), nicht_verfuegbar, kein_schluessel. ' +
         `The token itself comes ONLY from POST ${GEMINI_TOKEN_PFAD}, called by the page from its own origin with the signed-in session ` +
         '(the server refuses other origins with 403, bearer or personal tokens with 403 sitzung_noetig and anonymous calls with 401). The answer is { token, ablauf, modell } — a one-use ' +
-        `ephemeral token for ${GEMINI_MODELL}, valid 5 minutes, a session must start within 1 minute; never store, log or share it. ` +
-        'Errors: 409 kein_schluessel (keyPfad), 429 ratenlimit or gemini_kontingent, 502 gemini_abgelehnt/gemini_nicht_erreichbar/' +
+        `ephemeral token for ${GEMINI_MODELL} (one session per token): valid 30 minutes without kennel or in the runner's own confirmed ` +
+        'kennel without foreign code, otherwise 10 minutes (owner key, foreign or unconfirmed kennel); a session must start within 1 minute, ' +
+        'reconnecting with the same token works until ablauf; never store, log or share it. Daily limits count 5-minute units (a 30-minute ' +
+        'token costs 6, a 10-minute token 2). Errors: 409 kein_schluessel (keyPfad), 429 ratenlimit (retry-after) or gemini_kontingent, ' +
+        '502 gemini_abgelehnt/gemini_nicht_erreichbar/' +
         'gemini_antwort_ungueltig, 503 nicht_verfuegbar. Never put an API key into dog code or a page.';
 
     private kontext?: GeminiLaufKontext;
@@ -121,7 +124,7 @@ export async function leseGeminiStatus(kontext: GeminiLaufKontext | undefined): 
     }
     return {
         bereit: true,
-        hinweis: `Bereit: hole ein Kurzzeit-Token per POST ${GEMINI_TOKEN_PFAD} (gilt 5 Minuten, eine Sitzung, Modell ${GEMINI_MODELL}).`,
+        hinweis: `Bereit: hole ein Kurzzeit-Token per POST ${GEMINI_TOKEN_PFAD} (eine Sitzung, Modell ${GEMINI_MODELL}; gilt 30 Minuten im eigenen Kennel ohne fremden Code, sonst 10 Minuten).`,
         tokenPfad: GEMINI_TOKEN_PFAD,
     };
 }

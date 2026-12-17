@@ -42,9 +42,38 @@ export interface GeminiPluginHost {
     ): Promise<
         { wert: string; herkunft: 'eigener' | 'besitzer'; besitzerId?: string } | { grund: 'kein_key' | 'besucher_limit_erreicht' } | null
     >;
+    /**
+     * Kennel-Shell (B1): ist dieser Kennel fuer diesen Nutzer "eigen und sicher"? Dieselbe Regel wie
+     * `DogRunPolicy.verbindungsLueckeGrund` (wie beim Drive-Dog): der Besucher ist angemeldet und der Besitzer, Kennel und alle
+     * eigenen (Nicht-Base-)Dogs sind bestaetigt und stammen aus seiner Hand — keine fremden Haende. Nur dann bekommt ein Token aus
+     * seinem eigenen Key die lange Laufzeit. Der Server haengt die Methode nur am Host des Plugins `gemini` an; fehlt sie (aelterer
+     * Server), wirft sie oder liefert sie nicht `true`, gilt die kurze Laufzeit.
+     */
+    kennelEigenSicher?(kennelId: string, nutzerId: string): Promise<boolean>;
+    /**
+     * Kennel-Shell (Nira 6, B-neu-2/C-neu-1): passt die Konto-Marke der Shell-Seite zur Sitzung (`nutzerId` ist der echte Nutzer der
+     * Sitzung, auch auf der Besucher-Route), und deckt der Server einen Start ohne Karte noch (Erlaubnis-Schluessel, eigen und sicher)?
+     * Dieselbe Methode wie am Host des Plugins `shell`. Fehlt sie (aelterer Server) oder wirft sie: ohne Karte gilt nie, die Marke wird
+     * nicht geprueft.
+     */
+    shellStartPruefen?(kennelId: string, nutzerId: string | null, pruefung: GeminiStartPruefung): Promise<GeminiStartUrteil>;
 }
 
-/** Wie `PluginAnfrage` (nur die Teile, die das Plugin liest — vom Body nur das Feld `kennel`, nie Modell, Zeiten oder Nutzungen). */
+/** Wie `ShellStartPruefung` in dogs-shell: Marke und Schluessel nur in ihrer Form, sonst fehlen sie. */
+export interface GeminiStartPruefung {
+    readonly konto?: string;
+    readonly erlaubnis?: string;
+    readonly ohneKarte: boolean;
+    readonly faehigkeit: 'token:gemini';
+}
+
+/** Wie `ShellStartUrteil` in dogs-shell. */
+export type GeminiStartUrteil = 'ok' | 'konto_gewechselt' | 'karte_noetig';
+
+/**
+ * Wie `PluginAnfrage` (nur die Teile, die das Plugin liest — vom Body nur `kennel` und die Felder der Kennel-Shell `konto`, `erlaubnis`,
+ * `ohneKarte`, jedes in fester Form; nie Modell, Zeiten oder Nutzungen).
+ */
 export interface GeminiPluginAnfrage {
     readonly nutzerId: string | null;
     readonly body?: unknown;

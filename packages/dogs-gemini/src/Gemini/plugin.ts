@@ -6,9 +6,13 @@
  * Haengt als `static plugin` an `GeminiStatus`: der Server registriert es nur, wenn dieser Dog in den Base-Dogs der
  * geladenen Config steht.
  *
- *   - routen: POST /api/gemini/token (`anmeldung: 'pflicht'`) — praegt aus dem eigenen Key des Nutzers ein Token;
- *             POST /api/gemini/token/besucher (`frei`) — nur mit { kennel }, nur aus dem freigegebenen Besitzer-Key;
- *             POST /api/gemini/token/besucher (`frei`) — nur mit { kennel }, nur aus dem freigegebenen Besitzer-Key
+ *   - routen: POST /api/gemini/token (`anmeldung: 'pflicht'`, `nurSitzung`) — praegt aus dem eigenen Key des Nutzers ein
+ *             Token (30 Minuten ohne `kennel` oder im eigenen, sicheren Kennel, sonst 10); mit `{ kennel }` und ohne eigenen
+ *             Key aus dem freigegebenen Besitzer-Key (10 Minuten);
+ *             POST /api/gemini/token/besucher (`frei`) — fuer anonyme Besucher (Kennel-Shell): nur mit `{ kennel }`, nur aus
+ *             dem Besitzer-Key, nur wenn der Besitzer ihn fuer Besucher freigegeben und den Kennel bestaetigt hat (Server,
+ *             `host.schluesselFuerKennel`); immer kurze Laufzeit (10 Minuten) und gewichtete Limits je Quelle, je Quelle und
+ *             Kennel, je Kennel
  *   - vergissNutzer(): Konto geloescht (Ratenlimit-Zaehler)
  *
  * Kein Sprach-Client, keine Seite, keine Werkzeuge — das folgt in Stufe 2.
