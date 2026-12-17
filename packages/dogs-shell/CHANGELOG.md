@@ -1,5 +1,28 @@
 # @martinschmieschek/slopdogs-dogs-shell
 
+## 0.2.1
+
+Proposed version: **0.2.1** (patch). The message to the kennel only gains optional fields; nothing that a kennel or the server reads
+changes, and the shell's exports stay the same.
+
+### Patch Changes
+
+- **A refused Gemini token says who braked.** When the token route (`/api/gemini/token`, `/api/gemini/token/besucher`) answers with an
+  error, `shell:abgelehnt` now also carries:
+    - `bremse`, only one of the values dogs-gemini sends (`slopdogs_minute`, `slopdogs_tag`, `notbremse`, `besitzer_limit`, `google`);
+      any other value is dropped.
+    - `grenze`, only with `bremse: 'notbremse'` (the emergency brake the user set) and only as a whole number from 1 to 100000: the
+      limit in units. Only in the own safe kennel (`data-eigen-sicher`, signed in, not foreign) do `grenze` and `wartenSekunden` go
+      with a `notbremse`; in any other kennel the page gets just `bremse: 'notbremse'`, as the values are the visitor's settings.
+      A `notbremse` without `wartenSekunden` is released only by the user himself on the account page (Keys & connections). The shell shows no card for it and never calls the release route, so no page can release the brake through the
+      shell; `entriegelnPfad` and `einstellenPfad` of the answer do not reach the kennel.
+    - `wartenSekunden`, a whole number from 0 to 86400: taken from the answer's field `wartenSekunden`, otherwise from the
+      `retry-after` header (seconds only; an HTTP date is ignored), otherwise left out. It is rounded up to whole minutes (61 → 120),
+      so a page, also a foreign one, does not learn to the second when the visitor fetched his oldest token.
+  Nothing else from the answer reaches the kennel; `grund` (= `fehler`) and `detail` (`HTTP <status>`) stay as before. Every other
+  refusal is unchanged and carries neither field. Needs dogs-gemini with the field `bremse` (proposed 0.3.0) for the first one; with an
+  older dogs-gemini only `retry-after` gives a wait.
+
 ## 0.2.0
 
 ### Minor Changes

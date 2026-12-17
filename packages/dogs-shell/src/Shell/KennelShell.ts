@@ -45,7 +45,11 @@ export class KennelShell extends Dog<KennelShellErgebnis> {
         'grund nicht_angemeldet always means "capability not registered", never "visitor not signed in" (that is anmeldung_noetig). ' +
         'Protocol: the page sends { typ: "shell:hallo" } to window.parent once; the shell answers with { typ: "shell:hallo-antwort", ' +
         'faehigkeiten } and a MessagePort (event.ports[0]) — every further message goes over that port: ' +
-        '{ typ: "shell:anfrage", faehigkeit, optionen? }; answers shell:bereit / shell:abgelehnt (grund) / shell:beendet (grund?); WebRTC ' +
+        '{ typ: "shell:anfrage", faehigkeit, optionen? }; answers shell:bereit / shell:abgelehnt (grund; a refused Gemini token also carries ' +
+        'bremse slopdogs_minute|slopdogs_tag|notbremse|besitzer_limit|google and wartenSekunden when known, rounded up to whole minutes; ' +
+        'notbremse is the emergency brake the user set; only in the own safe kennel it carries grenze in units and wartenSekunden ' +
+        '(without them there it is released only by the user in his settings under Keys), in any other kennel just bremse — no page ' +
+        'and no shell call can release it) / shell:beendet (grund?); WebRTC ' +
         'signalling shell:angebot, shell:antwort, shell:ice; { typ: "shell:griff", ecke: "oben-rechts"|"oben-links" } moves the handle to the other ' +
         'top corner (bottom corners are ignored: the phone keyboard would cover the recording ring; at most 4 moves per page load; it can never be ' +
         'hidden). A request shows a card "Fremder Kennel „<name>“ möchte ..." (or "Dein Kennel ...") with "Immer für diesen Kennel", "Einmal" and ' +

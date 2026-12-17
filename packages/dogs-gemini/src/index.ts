@@ -14,6 +14,7 @@
 export * from './Gemini/typen';
 export * from './Gemini/konstanten';
 export * from './Gemini/ratenlimit';
+export * from './Gemini/notbremse';
 export * from './Gemini/tokenPraeger';
 export * from './Gemini/tokenDienst';
 export * from './Gemini/plugin';

@@ -90,6 +90,39 @@ export const GEMINI_RATENLIMIT_PRO_MINUTE = 6;
 export const GEMINI_RATENLIMIT_PRO_TAG = 60;
 
 /**
+ * Minutenfenster vor den Fragen an den Server: zaehlt jede angemeldete Anfrage mit `{ kennel }`, bevor der Server nach Key und Kennel
+ * gefragt wird (fuer alle, auch wer danach den bisherigen Weg nimmt). Fuer den Besitzer mit eigenem Key im eigenen, sicheren Kennel
+ * (`host.kennelEigenSicher` liefert `true`) ist es neben der Notbremse das ganze Limit: er traegt sein eigenes Google-Kontingent,
+ * Googles 429 (`gemini_kontingent`) ist dort die normale Grenze. Kein Tagesfenster hier: den Tag zaehlt die Notbremse.
+ */
+export const GEMINI_EIGEN_SICHER_LIMIT = { proMinute: 12, proTag: Number.POSITIVE_INFINITY } as const;
+
+/**
+ * Notbremse (Tages-Eimer je angemeldetem Nutzer, vom Nutzer selbst einstellbar, Kontoseite und `/api/gemini/notbremse`). Sie zaehlt nur
+ * den Heim-Weg (eigener Key im eigenen, sicheren Kennel), in Einheiten wie oben (1 Einheit = 5 Minuten Token-Laufzeit): jede Anfrage
+ * dort 1 Einheit, mit dem langen Token 6 insgesamt — 500 sind also rund 83 Gespraechsstarts, bis sie zieht. Anfragen in fremden oder
+ * nicht sicheren Kennels zaehlen im Nutzer-Limit, nie hier: ein fremder Kennel kann sie weder ziehen noch auf "nur per Knopf" stellen. Ist sie voll, bleibt sie zu (`429`,
+ * `bremse: 'notbremse'`), bis sie entriegelt wird: von selbst nach `entriegelnNachMinuten` (0 = nur per Knopf), das aber hoechstens
+ * einmal je 24 Stunden — zieht sie binnen 24 Stunden nach einem Selbst-Entriegeln erneut, loest sie nur noch der Knopf auf der
+ * Kontoseite (Knopf und Speichern vergessen das Selbst-Entriegeln nicht). Eine Schleife bekommt so hoechstens zweimal die Grenze, dann
+ * steht sie. Entriegeln leert den Eimer. `grenze: null` schaltet nur den Tages-Eimer ab; das Minutenfenster bleibt.
+ */
+export const GEMINI_NOTBREMSE = {
+    grenzeStandard: 500,
+    grenzeMin: 30,
+    grenzeMax: 5000,
+    entriegelnStandardMinuten: 60,
+    entriegelnMaxMinuten: 1440,
+} as const;
+/** Einstellungen und Stand der Notbremse (GET/PUT, unter `/api/gemini`). */
+export const GEMINI_NOTBREMSE_ROUTE = '/notbremse';
+export const GEMINI_NOTBREMSE_PFAD = `/api/${GEMINI_PLUGIN_NAME}${GEMINI_NOTBREMSE_ROUTE}`;
+/** Entriegeln (POST): nur Sitzung, nur vom eigenen Origin per Klick auf der Kontoseite (nie Kennel-Seite oder Shell). */
+export const GEMINI_NOTBREMSE_ENTRIEGELN_PFAD = `${GEMINI_NOTBREMSE_PFAD}/entriegeln`;
+/** Wo der Nutzer sie einstellt. */
+export const GEMINI_NOTBREMSE_EINSTELLEN_PFAD = '/account?tab=keys';
+
+/**
  * Ist der Key der des Kennel-Besitzers (Kennel-Shell): je Besucher und Kennel, und je Kennel insgesamt, enger als der eigene Key.
  * `proMinute` in Anfragen, `proTag` in Einheiten (siehe oben).
  */

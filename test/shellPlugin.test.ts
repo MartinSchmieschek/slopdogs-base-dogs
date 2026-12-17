@@ -2397,3 +2397,232 @@ test('Nira 6, C-neu-1: antwortet /api/shell/pruefe nicht, kommt nach der Frist d
         port.close();
     }
 });
+
+// --- Gemini-Token abgelehnt: die Shell reicht bremse (nur bekannte Werte) und wartenSekunden (0..86400, sonst retry-after) weiter ---
+
+const antwort429 =
+    (json: unknown, kopf: Record<string, string> = {}) =>
+    async () => ({
+        ok: false,
+        status: 429,
+        headers: new Headers(kopf),
+        json: async () => json,
+    });
+
+const BREMS_FAELLE: { name: string; fetch: () => Promise<unknown>; erwartet: Record<string, unknown> }[] = [
+    {
+        name: 'slopdogs_minute mit Feld',
+        fetch: antwort429({ fehler: 'ratenlimit', bremse: 'slopdogs_minute', wartenSekunden: 60 }, { 'retry-after': '60' }),
+        erwartet: { grund: 'ratenlimit', bremse: 'slopdogs_minute', wartenSekunden: 60 },
+    },
+    {
+        name: 'slopdogs_tag mit Feld',
+        fetch: antwort429({ fehler: 'ratenlimit', bremse: 'slopdogs_tag', wartenSekunden: 86400 }),
+        erwartet: { grund: 'ratenlimit', bremse: 'slopdogs_tag', wartenSekunden: 86400 },
+    },
+    {
+        name: 'besitzer_limit ohne Wartezeit',
+        fetch: antwort429({ fehler: 'besucher_limit_erreicht', bremse: 'besitzer_limit' }),
+        erwartet: { grund: 'besucher_limit_erreicht', bremse: 'besitzer_limit' },
+    },
+    {
+        name: 'google, Wartezeit 0',
+        fetch: antwort429({ fehler: 'gemini_kontingent', bremse: 'google', wartenSekunden: 0 }),
+        erwartet: { grund: 'gemini_kontingent', bremse: 'google', wartenSekunden: 0 },
+    },
+    {
+        name: 'altes Format: nur retry-after (Rueckfall), auf die Minute aufgerundet',
+        fetch: antwort429({ fehler: 'ratenlimit' }, { 'retry-after': ' 42 ' }),
+        erwartet: { grund: 'ratenlimit', wartenSekunden: 60 },
+    },
+    {
+        name: 'unbekannte bremse, Wartezeit zu gross, zu klein, gebrochen, als Text: weggelassen; retry-after als Datum: weggelassen',
+        fetch: antwort429(
+            { fehler: 'ratenlimit', bremse: 'irgendwer', wartenSekunden: 86401, extra: 'x' },
+            { 'retry-after': 'Wed, 21 Oct 2026 07:28:00 GMT' },
+        ),
+        erwartet: { grund: 'ratenlimit' },
+    },
+    {
+        name: 'negative oder gebrochene Wartezeit faellt auf retry-after zurueck',
+        fetch: antwort429({ fehler: 'ratenlimit', bremse: 'slopdogs_minute', wartenSekunden: 1.5 }, { 'retry-after': '7' }),
+        erwartet: { grund: 'ratenlimit', bremse: 'slopdogs_minute', wartenSekunden: 60 },
+    },
+    {
+        name: 'Wartezeit wird auf volle Minuten aufgerundet (61 → 120)',
+        fetch: antwort429({ fehler: 'ratenlimit', bremse: 'slopdogs_tag', wartenSekunden: 61 }),
+        erwartet: { grund: 'ratenlimit', bremse: 'slopdogs_tag', wartenSekunden: 120 },
+    },
+    {
+        name: 'Wartezeit knapp unter einem Tag bleibt hoechstens 86400',
+        fetch: antwort429({ fehler: 'ratenlimit', bremse: 'slopdogs_tag', wartenSekunden: 86_399 }),
+        erwartet: { grund: 'ratenlimit', bremse: 'slopdogs_tag', wartenSekunden: 86_400 },
+    },
+    {
+        name: 'Wartezeit als Text im Feld zaehlt nicht; retry-after ueber 86400 auch nicht',
+        fetch: antwort429({ fehler: 'ratenlimit', wartenSekunden: '60' }, { 'retry-after': '90000' }),
+        erwartet: { grund: 'ratenlimit' },
+    },
+    {
+        name: 'Antwort ohne headers (aelteres fetch): nur das Feld',
+        fetch: async () => ({
+            ok: false,
+            status: 429,
+            json: async () => ({ fehler: 'ratenlimit', bremse: 'slopdogs_tag', wartenSekunden: -1 }),
+        }),
+        erwartet: { grund: 'ratenlimit', bremse: 'slopdogs_tag' },
+    },
+    {
+        name: 'Notbremse mit Grenze und Wartezeit (auf die Minute aufgerundet); Pfade der Antwort gehen nicht an den Kennel',
+        fetch: antwort429(
+            {
+                fehler: 'ratenlimit',
+                bremse: 'notbremse',
+                grenze: 500,
+                wartenSekunden: 3599,
+                entriegelnPfad: '/api/gemini/notbremse/entriegeln',
+                einstellenPfad: '/account?tab=keys',
+            },
+            { 'retry-after': '3599' },
+        ),
+        erwartet: { grund: 'ratenlimit', bremse: 'notbremse', grenze: 500, wartenSekunden: 3600 },
+    },
+    {
+        name: 'Notbremse nur per Knopf: ohne Wartezeit, mit Grenze',
+        fetch: antwort429({ fehler: 'ratenlimit', bremse: 'notbremse', grenze: 30 }),
+        erwartet: { grund: 'ratenlimit', bremse: 'notbremse', grenze: 30 },
+    },
+    {
+        name: 'Grenze nur bei der Notbremse und nur als ganze Zahl 1..100000',
+        fetch: antwort429({ fehler: 'ratenlimit', bremse: 'slopdogs_tag', grenze: 60, wartenSekunden: 60 }),
+        erwartet: { grund: 'ratenlimit', bremse: 'slopdogs_tag', wartenSekunden: 60 },
+    },
+    {
+        name: 'Notbremse mit kaputter Grenze: ohne Grenze',
+        fetch: antwort429({ fehler: 'ratenlimit', bremse: 'notbremse', grenze: '500' }),
+        erwartet: { grund: 'ratenlimit', bremse: 'notbremse' },
+    },
+];
+
+for (const f of BREMS_FAELLE) {
+    test(`Gemini-Token abgelehnt: ${f.name}`, async () => {
+        const s = laufendeShell({
+            koerper: {
+                'data-faehigkeiten': 'token:gemini',
+                'data-gemini-zahlt': 'du',
+                'data-angemeldet': '1',
+                'data-besitz': 'eigen',
+                'data-eigen-sicher': '1',
+            },
+            fetch: f.fetch,
+        });
+        const port = s.verbinde();
+        try {
+            const antworten = lausche(port);
+            port.postMessage({ typ: 'shell:anfrage', faehigkeit: 'token:gemini' });
+            await warte(40);
+            const abgelehnt = antworten.filter((a) => a.typ === 'shell:abgelehnt');
+            assert.equal(abgelehnt.length, 1);
+            assert.deepEqual(abgelehnt[0], { typ: 'shell:abgelehnt', faehigkeit: 'token:gemini', detail: 'HTTP 429', ...f.erwartet });
+        } finally {
+            port.close();
+        }
+    });
+}
+
+test('Andere Ablehnung (nicht angemeldete Faehigkeit): keine bremse, keine wartenSekunden', async () => {
+    const s = laufendeShell({ koerper: { 'data-faehigkeiten': 'token:gemini', 'data-besitz': 'fremd' } });
+    const port = s.verbinde();
+    try {
+        const antworten = lausche(port);
+        port.postMessage({ typ: 'shell:anfrage', faehigkeit: 'camera' });
+        await warte(30);
+        assert.deepEqual(
+            antworten.filter((a) => a.typ === 'shell:abgelehnt'),
+            [{ typ: 'shell:abgelehnt', faehigkeit: 'camera', grund: 'nicht_angemeldet', detail: undefined }],
+        );
+    } finally {
+        port.close();
+    }
+});
+
+test('Notbremse: die Shell zeigt keine Karte und ruft nichts zum Entriegeln — nur die eine Token-Anfrage, die Ablehnung geht an den Kennel', async () => {
+    const s = laufendeShell({
+        koerper: {
+            'data-faehigkeiten': 'token:gemini',
+            'data-gemini-zahlt': 'du',
+            'data-angemeldet': '1',
+            'data-besitz': 'eigen',
+            'data-eigen-sicher': '1',
+        },
+        fetch: antwort429({ fehler: 'ratenlimit', bremse: 'notbremse', grenze: 30, entriegelnPfad: '/api/gemini/notbremse/entriegeln' }),
+    });
+    const port = s.verbinde();
+    try {
+        const antworten = lausche(port);
+        // Auch eine Seite, die es immer wieder versucht, loest nichts aus
+        for (let i = 0; i < 3; i++) {
+            port.postMessage({ typ: 'shell:anfrage', faehigkeit: 'token:gemini' });
+            await warte(40);
+        }
+        const token = s.fetchAufrufe.filter((a) => a.url.startsWith('/api/gemini/'));
+        assert.ok(token.length >= 1);
+        assert.ok(
+            token.every((a) => a.url === '/api/gemini/token' && a.method === 'POST'),
+            'die Shell hat eine andere Gemini-Route gerufen: ' + JSON.stringify(token.map((a) => a.url)),
+        );
+        assert.equal(s.karte.hidden, true, 'eine Karte ist offen');
+        assert.ok(
+            antworten.some((a) => {
+                const m = a as Record<string, unknown>;
+                return m.typ === 'shell:abgelehnt' && m.bremse === 'notbremse' && m.grenze === 30;
+            }),
+        );
+    } finally {
+        port.close();
+    }
+});
+
+test('Notbremse in fremden (oder nicht sicheren) Kennels: nur `bremse`, ohne Grenze und ohne Wartezeit (C2)', async () => {
+    for (const [besitz, eigenSicher] of [
+        ['fremd', '0'],
+        ['fremd', '1'],
+        ['eigen', '0'],
+    ]) {
+        const s = laufendeShell({
+            koerper: {
+                'data-faehigkeiten': 'token:gemini',
+                'data-gemini-zahlt': 'du',
+                'data-angemeldet': '1',
+                'data-besitz': besitz,
+                'data-eigen-sicher': eigenSicher,
+            },
+            fetch: antwort429(
+                { fehler: 'ratenlimit', bremse: 'notbremse', grenze: 30, wartenSekunden: 3599, einstellenPfad: '/account?tab=keys' },
+                { 'retry-after': '3599' },
+            ),
+        });
+        const p = s.verbinde();
+        try {
+            const antworten = lausche(p);
+            p.postMessage({ typ: 'shell:anfrage', faehigkeit: 'token:gemini' });
+            await warte(30);
+            assert.equal(s.karte.hidden, false, besitz + '/' + eigenSicher + ': Karte');
+            await warte(650);
+            s.knopf(s.karte, 'Einmal').click();
+            await warte(40);
+            assert.deepEqual(
+                antworten.filter((a) => a.typ === 'shell:abgelehnt'),
+                [{ typ: 'shell:abgelehnt', faehigkeit: 'token:gemini', grund: 'ratenlimit', detail: 'HTTP 429', bremse: 'notbremse' }],
+                besitz + '/' + eigenSicher,
+            );
+        } finally {
+            p.close();
+        }
+    }
+});
+
+test('Shell-Skript enthaelt keinen Weg zur Entriegeln-Route', () => {
+    assert.equal(SHELL_SKRIPT.includes('entriegeln'), false);
+    assert.equal(SHELL_SKRIPT.includes('/api/gemini/notbremse'), false);
+});
