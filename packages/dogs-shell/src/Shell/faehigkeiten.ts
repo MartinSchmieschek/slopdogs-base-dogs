@@ -1,6 +1,9 @@
 /**
- * Die Faehigkeiten, die eine Kennel-Seite ueber die Shell anfragen kann. Genau diese Namen kennt auch der Server
- * (Feld `shellFaehigkeiten` am Kennel); alles andere wird abgewiesen.
+ * Die Faehigkeiten, die ein Kennel anmelden kann. Genau diese Namen kennt auch der Server (Feld `shellFaehigkeiten` am Kennel);
+ * alles andere wird abgewiesen. Neue Namen kommen ans Ende (die Reihenfolge geht in den Erlaubnis-Schluessel des Servers ein).
+ * Die meisten sind Browser-Funktionen, die der Kennel ueber die Shell anfragt. `bewertbar` und `anmeldung` sind Menue-Faehigkeiten:
+ * `bewertbar` zeigt Bewertung und Favorit im Menue, `anmeldung` Anmelden/Konto und erlaubt dem Kennel die Frage "angemeldet?" und
+ * die Anmelde-Karte. Keine von beiden schaltet eine Browser-Funktion frei.
  */
 export const SHELL_FAEHIGKEITEN = [
     'microphone',
@@ -13,6 +16,8 @@ export const SHELL_FAEHIGKEITEN = [
     'vollbild',
     'standort',
     'token:gemini',
+    'bewertbar',
+    'anmeldung',
 ] as const;
 
 export type ShellFaehigkeit = (typeof SHELL_FAEHIGKEITEN)[number];
@@ -36,6 +41,8 @@ const POLICY: Readonly<Record<ShellFaehigkeit, readonly string[]>> = {
     vollbild: ['fullscreen'],
     standort: ['geolocation'],
     'token:gemini': [],
+    bewertbar: [],
+    anmeldung: [],
 };
 const ALLE_POLICY = [...new Set(Object.values(POLICY).flat())];
 /** Weitere maechtige Browser-Funktionen: die Shell-Seite braucht keine, also fest aus (leere Liste), nie angemeldet. */

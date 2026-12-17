@@ -1,8 +1,10 @@
 /**
- * dogs-gemini 0.1.0, Plugin `gemini` (Stufe 1): POST /api/gemini/token praegt aus dem eigenen Key des angemeldeten
- * Nutzers ein Ephemeral Token. Geprueft: Reihenfolge der Abweisungen (401, 503, 429, 409), die Anfrage an Google genau
- * nach Doku, Client-Body ohne Wirkung, nur { token, ablauf, modell } zurueck, feste Codes fuer jeden Fehler, Ratenlimit,
- * und dass der Key in keiner Antwort und keinem Log steht. Host und Google sind Attrappen, kein Netz.
+ * dogs-gemini 0.2.1, Plugin `gemini`: POST /api/gemini/token praegt aus dem eigenen Key des angemeldeten Nutzers ein
+ * Ephemeral Token, mit `{ kennel }` ersatzweise aus dem Besitzer-Key; POST /api/gemini/token/besucher nur aus dem Besitzer-Key.
+ * Geprueft: Reihenfolge der Abweisungen (401, 503, 429, 409), die Anfrage an Google genau nach Doku, Client-Body ohne Wirkung,
+ * nur { token, ablauf, modell } zurueck, feste Codes fuer jeden Fehler, Laufzeit je Weg (30 oder 10 Minuten, B1), Ratenlimits
+ * (Minute in Anfragen, Tag in Einheiten zu 5 Minuten), und dass der Key in keiner Antwort und keinem Log steht. Host und Google
+ * sind Attrappen, kein Netz.
  *
  * Schluessel und Tokens entstehen zur Laufzeit (randomBytes); Vergleiche mit ihnen laufen ueber `assert.ok(…, Text)`,
  * damit ein Fehlschlag sie nicht ausgibt.
@@ -18,12 +20,18 @@ import {
     GEMINI_PLUGIN,
     GEMINI_PLUGIN_NAME,
     GEMINI_SITZUNGSSTART_MS,
+    GEMINI_TOKEN_EINHEIT_MS,
+    GEMINI_TOKEN_FELDMASKE,
+    GEMINI_TOKEN_LEBENSDAUER_KURZ_MS,
     GEMINI_TOKEN_LEBENSDAUER_MS,
     GEMINI_TOKEN_PFAD,
     GEMINI_TOKEN_URL,
     GeminiRatenlimit,
     GeminiStatus,
+    GeminiTokenDienst,
+    GeminiTokenPraeger,
     erzeugeGeminiPlugin,
+    geminiTokenGewicht,
     type GeminiPluginAntwort,
     type GeminiPluginHost,
     type GeminiPluginOptionen,
@@ -142,7 +150,11 @@ test('Plugin: Form wie core IDogPlugin — Name gemini, Routen POST /token (Pfli
     assert.equal(GEMINI_TOKEN_PFAD, `/api/${GEMINI_PLUGIN_NAME}${r.pfad}`);
     assert.equal(GEMINI_MODELL, 'gemini-4-live');
     assert.equal(GEMINI_MODELL_PFAD, 'models/gemini-4-live');
-    assert.equal(GEMINI_TOKEN_LEBENSDAUER_MS, 5 * 60_000);
+    assert.equal(GEMINI_TOKEN_LEBENSDAUER_MS, 30 * 60_000);
+    assert.equal(GEMINI_TOKEN_LEBENSDAUER_KURZ_MS, 10 * 60_000);
+    assert.equal(GEMINI_TOKEN_EINHEIT_MS, 5 * 60_000);
+    assert.equal(geminiTokenGewicht(GEMINI_TOKEN_LEBENSDAUER_MS), 6);
+    assert.equal(geminiTokenGewicht(GEMINI_TOKEN_LEBENSDAUER_KURZ_MS), 2);
     assert.equal(GEMINI_SITZUNGSSTART_MS, 60_000);
 });
 
@@ -209,20 +221,24 @@ test('Anfrage an Google: genau URL, Methode, zwei Kopfzeilen (Key nur im Kopf), 
     assert.equal(typeof init.body, 'string');
     assert.ok(!String(init.body).includes(h.key), 'der Key steht im Body');
     const body = JSON.parse(String(init.body)) as Record<string, unknown>;
-    assert.deepEqual(Object.keys(body).sort(), ['bidiGenerateContentSetup', 'expireTime', 'newSessionExpireTime', 'uses']);
+    assert.deepEqual(Object.keys(body).sort(), ['bidiGenerateContentSetup', 'expireTime', 'fieldMask', 'newSessionExpireTime', 'uses']);
     assert.equal(body.uses, 1);
     assert.deepEqual(body.bidiGenerateContentSetup, { model: 'models/gemini-4-live' });
+    // Nur das Modell gesperrt: Systemanweisung, Sprache, Werkzeuge und Transkription kommen aus dem Setup der Verbindung.
+    assert.equal(body.fieldMask, 'model');
+    assert.equal(GEMINI_TOKEN_FELDMASKE, 'model');
     const rfc3339Utc = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
     assert.match(String(body.expireTime), rfc3339Utc);
     assert.match(String(body.newSessionExpireTime), rfc3339Utc);
     const ablauf = Date.parse(String(body.expireTime));
     const sitzung = Date.parse(String(body.newSessionExpireTime));
-    assert.equal(ablauf - START, 5 * 60_000);
+    // 30 min (Standard von Google); eine neue Sitzung weiter nur binnen 1 min, uses 1
+    assert.equal(ablauf - START, 30 * 60_000);
     assert.equal(sitzung - START, 60_000);
     assert.ok(sitzung > START && ablauf > sitzung, 'Zeiten nicht in der Zukunft oder falsch herum');
 });
 
-test('Client-Body ohne Wirkung: anderes Modell, uses, Zeiten und Key werden ignoriert', async () => {
+test('Client-Body ohne Wirkung: anderes Modell, uses, Zeiten, fieldMask und Key werden ignoriert', async () => {
     const h = aufbau();
     const fremd = {
         model: 'models/gemini-ultra',
@@ -230,6 +246,7 @@ test('Client-Body ohne Wirkung: anderes Modell, uses, Zeiten und Key werden igno
         expireTime: '2030-01-01T00:00:00Z',
         newSessionExpireTime: '2030-01-01T00:00:00Z',
         bidiGenerateContentSetup: { model: 'models/anderes' },
+        fieldMask: 'model,systemInstruction',
         key: 'fremder-key',
         url: 'https://evil.example/',
     };
@@ -240,7 +257,8 @@ test('Client-Body ohne Wirkung: anderes Modell, uses, Zeiten und Key werden igno
     const body = JSON.parse(String(init.body)) as Record<string, unknown>;
     assert.equal(body.uses, 1);
     assert.deepEqual(body.bidiGenerateContentSetup, { model: 'models/gemini-4-live' });
-    assert.equal(body.expireTime, new Date(START + 300_000).toISOString());
+    assert.equal(body.fieldMask, 'model');
+    assert.equal(body.expireTime, new Date(START + 30 * 60_000).toISOString());
     assert.ok((init.headers as Record<string, string>)['x-goog-api-key'] === h.key, 'fremder Key uebernommen');
     assert.equal(feld(a).modell, 'gemini-4-live');
 });
@@ -256,7 +274,7 @@ test('Erfolg: nur { token, ablauf, modell }, Status 200, no-store; ablauf = gese
     const j = feld(a);
     assert.deepEqual(Object.keys(j).sort(), ['ablauf', 'modell', 'token']);
     assert.ok(j.token === h.token, 'token ist nicht name aus der Antwort');
-    assert.equal(j.ablauf, new Date(START + 5 * 60_000).toISOString());
+    assert.equal(j.ablauf, new Date(START + 30 * 60_000).toISOString());
     assert.equal(j.modell, 'gemini-4-live');
     assert.deepEqual(h.logs, []);
     ohneGeheimnis(h, a, true);
@@ -440,11 +458,11 @@ test('Ratenlimit: 6 je Minute, dann 429 ratenlimit mit retry-after; nach einer M
     assert.equal((await h.route.behandle(anfrage())).status, 200);
 });
 
-test('Ratenlimit: 60 je 24 Stunden; auch Versuche ohne Key zaehlen; vergissNutzer setzt zurueck', async () => {
+test('Ratenlimit: 60 Einheiten je 24 Stunden = 10 lange Tokens (30 min); auch Versuche ohne Key zaehlen; vergissNutzer setzt zurueck', async () => {
     const h = aufbau();
     const p = erzeugeGeminiPlugin(h.host);
     const route = p.routen![0];
-    for (let i = 0; i < 60; i++) {
+    for (let i = 0; i < 10; i++) {
         const a = await route.behandle(anfrage());
         assert.equal(a.status, 200, `Versuch ${i + 1}`);
         h.uhr.jetzt += 11_000; // hoechstens 6 je Minute
@@ -452,6 +470,9 @@ test('Ratenlimit: 60 je 24 Stunden; auch Versuche ohne Key zaehlen; vergissNutze
     const zuViel = await route.behandle(anfrage());
     assert.equal(zuViel.status, 429);
     assert.deepEqual(zuViel.json, { fehler: 'ratenlimit' });
+    // Wartezeit im Tagesfenster: bis das erste Token (6 Einheiten) aus dem Fenster faellt.
+    assert.equal(zuViel.kopf?.['retry-after'], String(24 * 3600 - 10 * 11));
+    assert.equal(h.aufrufe.length, 10, 'nach dem Limit noch an Google gesendet');
     // Ein Tag nach dem ersten Versuch ist wieder Platz.
     h.uhr.jetzt = START + 24 * 3600_000 + 1;
     assert.equal((await route.behandle(anfrage())).status, 200);
@@ -524,18 +545,29 @@ test('host.fetch wird am Host gerufen (ein fetch, das this braucht, funktioniert
 type Fund =
     { wert: string; herkunft: 'eigener' | 'besitzer'; besitzerId?: string } | { grund: 'kein_key' | 'besucher_limit_erreicht' } | null;
 
-function mitKennel(fund: () => Fund, opts: { eigeneKeys?: boolean } = {}) {
+function mitKennel(
+    fund: () => Fund,
+    opts: { eigeneKeys?: boolean; eigenSicher?: (kennel: string, nutzerId: string) => Promise<boolean> } = {},
+) {
     const h = aufbau();
     const fragen: { kennel: string; nutzerId: string | null }[] = [];
+    const sicherFragen: { kennel: string; nutzerId: string }[] = [];
     h.host.schluesselFuerKennel = async (kennel, nutzerId) => {
         fragen.push({ kennel, nutzerId });
         return fund();
     };
+    const eigenSicher = opts.eigenSicher;
+    if (eigenSicher) {
+        h.host.kennelEigenSicher = (kennel, nutzerId) => {
+            sicherFragen.push({ kennel, nutzerId });
+            return eigenSicher(kennel, nutzerId);
+        };
+    }
     if (opts.eigeneKeys === false) h.keys.clear();
     const p = erzeugeGeminiPlugin(h.host);
     const route = p.routen!.find((r) => r.pfad === '/token')!;
     const besucher = p.routen!.find((r) => r.pfad === '/token/besucher')!;
-    return { h, fragen, route, besucher };
+    return { h, p, fragen, sicherFragen, route, besucher };
 }
 
 function gesendeterKey(h: Aufbau): string {
@@ -691,4 +723,365 @@ test('N8: gleichzeitige Anfragen ueberschreiten den Eimer je Quelle nicht (vorge
         [200, 200, 200],
         'die Fehlversuche haben keinen Platz verbraucht',
     );
+});
+
+// --- B1: Laufzeit je Weg (30 min nur eigener Key ohne Kennel oder im eigenen, sicheren Kennel; sonst 10 min) ---
+
+const LANG = 30 * 60_000;
+const KURZ = 10 * 60_000;
+
+/** expireTime im Body an Google, newSessionExpireTime und `ablauf` der Antwort — alle relativ zur Uhr. */
+function laufzeiten(h: Aufbau, a: GeminiPluginAntwort): { google: number; sitzung: number; ablauf: number } {
+    const body = JSON.parse(String(h.aufrufe[h.aufrufe.length - 1].init.body)) as Record<string, unknown>;
+    return {
+        google: Date.parse(String(body.expireTime)) - h.uhr.jetzt,
+        sitzung: Date.parse(String(body.newSessionExpireTime)) - h.uhr.jetzt,
+        ablauf: Date.parse(String(feld(a).ablauf)) - h.uhr.jetzt,
+    };
+}
+
+const besitzerFund = (): Fund => ({ wert: neuerKey(), herkunft: 'besitzer', besitzerId: 'olga' });
+
+test('Laufzeit: eigener Key ohne kennel → 30 min (Body an Google und ablauf); kennelEigenSicher wird nicht gefragt', async () => {
+    const t = mitKennel(besitzerFund, { eigenSicher: async () => false });
+    const a = await t.route.behandle(anfrage('alice'));
+    assert.equal(a.status, 200);
+    assert.deepEqual(laufzeiten(t.h, a), { google: LANG, sitzung: 60_000, ablauf: LANG });
+    assert.equal(t.sicherFragen.length, 0);
+});
+
+test('Laufzeit: eigener Key im eigenen, sicheren Kennel (kennelEigenSicher true) → 30 min; gefragt mit Kennel und Nutzer', async () => {
+    const t = mitKennel(besitzerFund, { eigenSicher: async () => true });
+    const a = await t.route.behandle(anfrage('alice', { kennel: 'mein-kennel' }));
+    assert.equal(a.status, 200);
+    assert.deepEqual(laufzeiten(t.h, a), { google: LANG, sitzung: 60_000, ablauf: LANG });
+    assert.deepEqual(t.sicherFragen, [{ kennel: 'mein-kennel', nutzerId: 'alice' }]);
+    assert.ok(gesendeterKey(t.h) === t.h.key, 'es ging nicht der eigene Key an Google');
+    assert.equal(t.fragen.length, 0);
+});
+
+/** Eigener Key mit Kennel, der Host sagt nicht ausdruecklich `true`: kurz (fail-safe). */
+const KURZ_FAELLE: { name: string; eigenSicher?: () => Promise<boolean>; log?: string }[] = [
+    { name: 'kennelEigenSicher false (fremder oder nicht sicherer Kennel)', eigenSicher: async () => false },
+    { name: 'Methode fehlt (aelterer Server)' },
+    {
+        name: 'Methode wirft',
+        eigenSicher: async () => {
+            throw new Error('kaputt');
+        },
+        log: '[gemini] token: eigen_sicher_unlesbar',
+    },
+    { name: 'Methode liefert kein echtes true', eigenSicher: async () => 1 as unknown as boolean },
+];
+
+for (const f of KURZ_FAELLE) {
+    test(`Laufzeit: eigener Key im Kennel, ${f.name} → 10 min, trotzdem ein Token aus dem eigenen Key`, async () => {
+        const t = mitKennel(besitzerFund, { eigenSicher: f.eigenSicher });
+        const a = await t.route.behandle(anfrage('alice', { kennel: 'fremd' }));
+        assert.equal(a.status, 200);
+        assert.deepEqual(laufzeiten(t.h, a), { google: KURZ, sitzung: 60_000, ablauf: KURZ });
+        assert.ok(gesendeterKey(t.h) === t.h.key, 'es ging nicht der eigene Key an Google');
+        assert.deepEqual(
+            t.h.logs.map((l) => l.text),
+            f.log ? [f.log] : [],
+        );
+        ohneGeheimnis(t.h, a, true);
+    });
+}
+
+test('Laufzeit: Besitzer-Key (angemeldet ohne eigenen Key) → 10 min, auch wenn der Host den Kennel sicher nennt', async () => {
+    const t = mitKennel(besitzerFund, { eigeneKeys: false, eigenSicher: async () => true });
+    const a = await t.route.behandle(anfrage('alice', { kennel: 'k' }));
+    assert.equal(a.status, 200);
+    assert.deepEqual(laufzeiten(t.h, a), { google: KURZ, sitzung: 60_000, ablauf: KURZ });
+    assert.equal(t.sicherFragen.length, 0, 'auf dem Besitzer-Weg nie nach eigen und sicher gefragt');
+});
+
+test('Laufzeit: Besucher-Route (anonym, Besitzer-Key) → 10 min', async () => {
+    const t = mitKennel(besitzerFund, { eigenSicher: async () => true });
+    const a = await t.besucher.behandle({ ...anfrage(null, { kennel: 'k' }), quelle: 'adresse-1' });
+    assert.equal(a.status, 200);
+    assert.deepEqual(laufzeiten(t.h, a), { google: KURZ, sitzung: 60_000, ablauf: KURZ });
+    assert.equal(t.sicherFragen.length, 0);
+});
+
+// --- B1: Tageslimits in Einheiten (Gewicht je Token nach Laufzeit), Minutenlimits in Anfragen ---
+
+test('Gewichtung: 30 kurze Tokens (eigener Key, nicht sicherer Kennel) je Nutzer und Tag, das 31. → 429', async () => {
+    const t = mitKennel(besitzerFund, { eigenSicher: async () => false });
+    for (let i = 0; i < 30; i++) {
+        assert.equal((await t.route.behandle(anfrage('alice', { kennel: 'k' }))).status, 200, `Token ${i + 1}`);
+        t.h.uhr.jetzt += 11_000;
+    }
+    const zuViel = await t.route.behandle(anfrage('alice', { kennel: 'k' }));
+    assert.equal(zuViel.status, 429);
+    assert.deepEqual(zuViel.json, { fehler: 'ratenlimit' });
+    assert.equal(t.h.aufrufe.length, 30);
+});
+
+test('Gewichtung: reicht der Tag nicht fuer das ganze Gewicht → 429 mit Wartezeit bis genug frei ist; der Versuch bleibt gebucht', async () => {
+    let sicher = false;
+    const t = mitKennel(besitzerFund, { eigenSicher: async () => sicher });
+    for (let i = 0; i < 29; i++) {
+        assert.equal((await t.route.behandle(anfrage('alice', { kennel: 'k' }))).status, 200, `Token ${i + 1}`);
+        t.h.uhr.jetzt += 11_000;
+    }
+    // 58 Einheiten belegt; ein langes Token braucht 6 (Versuch 1 + 5 nachgebucht) → 64 > 60.
+    sicher = true;
+    const lang = await t.route.behandle(anfrage('alice', { kennel: 'k' }));
+    assert.equal(lang.status, 429);
+    assert.deepEqual(lang.json, { fehler: 'ratenlimit' });
+    assert.equal(t.h.aufrufe.length, 29, 'trotz Ablehnung an Google gesendet');
+    // Der abgelehnte Versuch bleibt gebucht (59). Ein neuer Anlauf braucht 6 Einheiten: frei erst, wenn die drei aeltesten kurzen
+    // Tokens (je 2) aus dem Fenster fallen — das drittaelteste zaehlt.
+    assert.equal(lang.kopf?.['retry-after'], String(24 * 3600 - 27 * 11));
+    t.h.uhr.jetzt += Number(lang.kopf?.['retry-after']) * 1000;
+    const danach = await t.route.behandle(anfrage('alice', { kennel: 'k' }));
+    assert.equal(danach.status, 200, 'nach retry-after ist Platz');
+    assert.equal(laufzeiten(t.h, danach).ablauf, LANG);
+});
+
+test('Gewichtung: lehnt das Nachbuchen auf dem Besitzer-Weg ab, werden die Besitzer-Eimer frei', async () => {
+    let fund: Fund = null;
+    const t = mitKennel(() => fund);
+    const host = t.h.host;
+    const jetzt = (): number => t.h.uhr.jetzt;
+    // Klein: je Quelle 2 Einheiten (Versuch + ein kurzes Token), je Kennel 2 Einheiten (ein kurzes Token).
+    const dienst = new GeminiTokenDienst(
+        host,
+        new GeminiRatenlimit(jetzt, { proMinute: 100, proTag: 2 }),
+        new GeminiTokenPraeger((url, init) => host.fetch(url, init), jetzt),
+        {
+            besucher: new GeminiRatenlimit(jetzt, { proMinute: 100, proTag: 10 }),
+            kennel: new GeminiRatenlimit(jetzt, { proMinute: 100, proTag: 2 }),
+        },
+    );
+    const von = (quelle: string) => dienst.behandle({ ...anfrage(null, { kennel: 'k' }), quelle }, true);
+    assert.equal((await von('adresse-a')).status, 409, 'Fehlversuch kostet 1 Einheit');
+    fund = besitzerFund();
+    const abgelehnt = await von('adresse-a');
+    assert.equal(abgelehnt.status, 429);
+    assert.deepEqual(abgelehnt.json, { fehler: 'ratenlimit' });
+    assert.equal(t.h.aufrufe.length, 0);
+    // Ohne Freigabe waere der Kennel-Eimer (2) voll; so bekommt eine andere Quelle im selben Kennel ihr Token.
+    assert.equal((await von('adresse-b')).status, 200);
+});
+
+test('Gewichtung: Besitzer-Eimer je Besucher und Kennel fasst 5 Tokens am Tag (10 Einheiten), das 6. → 429; andere Quelle frei', async () => {
+    const t = mitKennel(besitzerFund);
+    const q = { quelle: 'adresse-tag' };
+    for (let i = 0; i < 5; i++) {
+        assert.equal((await t.besucher.behandle({ ...anfrage(null, { kennel: 'k' }), ...q })).status, 200, `Token ${i + 1}`);
+        t.h.uhr.jetzt += 21_000; // hoechstens 3 je Minute
+    }
+    const zuViel = await t.besucher.behandle({ ...anfrage(null, { kennel: 'k' }), ...q });
+    assert.equal(zuViel.status, 429);
+    assert.deepEqual(zuViel.json, { fehler: 'ratenlimit' });
+    assert.ok(Number(zuViel.kopf?.['retry-after']) > 3600, 'das Tagesfenster sperrt, nicht die Minute');
+    assert.equal(t.h.aufrufe.length, 5);
+    assert.equal((await t.besucher.behandle({ ...anfrage(null, { kennel: 'k' }), quelle: 'adresse-andere' })).status, 200);
+});
+
+test('Gewichtung: kein Token von Google → das Gewicht faellt auf den Versuch (1 Einheit) zurueck', async () => {
+    const h = aufbau();
+    h.google.antwort = async () => json(500, {});
+    for (let i = 0; i < 12; i++) {
+        assert.equal((await h.route.behandle(anfrage())).status, 502, `Versuch ${i + 1}`);
+        h.uhr.jetzt += 11_000;
+    }
+    h.google.antwort = async () => json(200, { name: h.token });
+    // 12 Einheiten belegt: noch 8 lange Tokens (48) passen, das 9. nicht.
+    for (let i = 0; i < 8; i++) {
+        assert.equal((await h.route.behandle(anfrage())).status, 200, `Token ${i + 1}`);
+        h.uhr.jetzt += 11_000;
+    }
+    assert.equal((await h.route.behandle(anfrage())).status, 429);
+});
+
+test('GeminiRatenlimit: Minutenfenster zaehlt Anfragen, nicht Einheiten (ein langes Token sperrt die Minute nicht)', () => {
+    const uhr = { jetzt: START };
+    const limit = new GeminiRatenlimit(() => uhr.jetzt);
+    assert.equal(limit.zaehle('x', 6).erlaubt, true);
+    for (let i = 0; i < 5; i++) assert.equal(limit.zaehle('x').erlaubt, true, `Anfrage ${i + 2}`);
+    const siebte = limit.zaehle('x');
+    assert.equal(siebte.erlaubt, false);
+    assert.equal(siebte.erlaubt ? 0 : siebte.wartenSekunden, 60);
+});
+
+test('GeminiRatenlimit: nachbuchen prueft nur den Tag; gibZurueck nimmt das ganze Gewicht zurueck', () => {
+    const uhr = { jetzt: START };
+    const limit = new GeminiRatenlimit(() => uhr.jetzt, { proMinute: 100, proTag: 10 });
+    const b = limit.zaehle('x');
+    assert.ok(b.erlaubt);
+    assert.equal(limit.nachbuchen('x', b.beleg, 5).erlaubt, true);
+    assert.equal(b.beleg.gewicht, 6);
+    // 6 + 5 > 10: abgelehnt, das Gewicht bleibt
+    assert.equal(limit.nachbuchen('x', b.beleg, 5).erlaubt, false);
+    assert.equal(b.beleg.gewicht, 6);
+    assert.equal(limit.pruefe('x', 5).erlaubt, false);
+    limit.gibZurueck('x', b.beleg);
+    assert.equal(limit.pruefe('x', 10).erlaubt, true);
+    assert.equal(limit.groesse, 0);
+    // Rueckbuchung (plus <= 0) ist immer erlaubt und faellt nie unter 1.
+    const c = limit.buche('y', 6);
+    assert.equal(limit.nachbuchen('y', c, -9).erlaubt, true);
+    assert.equal(c.gewicht, 1);
+    // Belege mit gleichem Zeitpunkt bleiben getrennt.
+    const d = limit.buche('z', 2);
+    const e = limit.buche('z', 6);
+    limit.gibZurueck('z', e);
+    assert.equal(limit.pruefe('z', 8).erlaubt, true);
+    assert.equal(limit.pruefe('z', 9).erlaubt, false);
+    assert.equal(d.gewicht, 2);
+    // Vergessener Schluessel: nachbuchen bucht nichts.
+    limit.vergiss('z');
+    assert.equal(limit.nachbuchen('z', d, 1).erlaubt, false);
+    assert.equal(limit.groesse, 1);
+});
+
+test('vergissNutzer leert auch den Besitzer-Eimer je Besucher und Kennel (Schluessel <nutzer>|<kennel>)', async () => {
+    const t = mitKennel(besitzerFund, { eigeneKeys: false });
+    for (let i = 0; i < 5; i++) {
+        assert.equal((await t.route.behandle(anfrage('alice', { kennel: 'k' }))).status, 200, `Token ${i + 1}`);
+        t.h.uhr.jetzt += 21_000;
+    }
+    assert.equal((await t.route.behandle(anfrage('alice', { kennel: 'k' }))).status, 429, 'Besitzer-Eimer alice|k voll');
+    await t.p.vergissNutzer!('alice');
+    assert.equal((await t.route.behandle(anfrage('alice', { kennel: 'k' }))).status, 200, 'nach dem Vergessen wieder frei');
+});
+
+test('GeminiRatenlimit: vergissPraefix vergisst alle zusammengesetzten Schluessel eines Nutzers (Besitzer-Eimer <nutzer>|<kennel>)', () => {
+    const limit = new GeminiRatenlimit(() => START, { proMinute: 100, proTag: 2 });
+    limit.buche('anna|k1', 2);
+    limit.buche('anna|k2', 2);
+    limit.buche('annabell|k1', 2);
+    assert.equal(limit.pruefe('anna|k1').erlaubt, false);
+    limit.vergissPraefix('anna|');
+    assert.equal(limit.pruefe('anna|k1').erlaubt, true);
+    assert.equal(limit.pruefe('anna|k2').erlaubt, true);
+    assert.equal(limit.pruefe('annabell|k1').erlaubt, false, 'ein anderer Nutzer mit gleichem Anfang bleibt');
+    assert.equal(limit.groesse, 1);
+});
+
+test('GeminiRatenlimit: Wartezeit im Tagesfenster — aelteste Buchungen abziehen, bis Platz ist; nie passend → ein Tag', () => {
+    const uhr = { jetzt: START };
+    const limit = new GeminiRatenlimit(() => uhr.jetzt, { proMinute: 100, proTag: 10 });
+    limit.buche('x', 4);
+    uhr.jetzt = START + 3600_000;
+    limit.buche('x', 4);
+    uhr.jetzt = START + 2 * 3600_000;
+    limit.buche('x', 2);
+    uhr.jetzt = START + 3 * 3600_000;
+    const warte = (gewicht: number): number => {
+        const e = limit.pruefe('x', gewicht);
+        return e.erlaubt ? 0 : e.wartenSekunden;
+    };
+    assert.equal(warte(3), 21 * 3600, 'die aelteste Buchung (4) reicht');
+    assert.equal(warte(5), 22 * 3600, 'erst die zweitaelteste macht Platz');
+    assert.equal(warte(11), 24 * 3600, 'groesser als das Fenster');
+    // Ein Tag nach der ersten Buchung ist sie heraus: 6 belegt, 4 passen.
+    uhr.jetzt = START + 24 * 3600_000 + 1;
+    assert.equal(warte(4), 0);
+    assert.ok(warte(5) > 0);
+});
+
+// --- Kennel-Shell, Nira 6: Konto-Marke (B-neu-2) und Start ohne Karte (C-neu-1) ---
+
+const MARKE_A = 'KontoAAAAAAAAAAAAAAA1';
+const SCHLUESSEL = 'SchluesselSchluessel1';
+
+/** Ein Host mit `shellStartPruefen` (Attrappe), der jede Frage festhaelt. */
+function mitPruefung(urteil: (p: { konto?: string; ohneKarte: boolean }) => Promise<string>, opts: { eigeneKeys?: boolean } = {}) {
+    const t = mitKennel(besitzerFund, { ...opts, eigenSicher: async () => true });
+    const gefragt: Array<{ kennel: string; nutzerId: string | null; pruefung: unknown }> = [];
+    t.h.host.shellStartPruefen = async (kennel, nutzerId, pruefung) => {
+        gefragt.push({ kennel, nutzerId, pruefung });
+        return urteil(pruefung) as never;
+    };
+    const p = erzeugeGeminiPlugin(t.h.host);
+    return {
+        ...t,
+        gefragt,
+        route: p.routen!.find((r) => r.pfad === '/token')!,
+        besucher: p.routen!.find((r) => r.pfad === '/token/besucher')!,
+    };
+}
+
+test('Nira 6: Konto-Marke passt nicht zur Sitzung → 409 konto_gewechselt vor dem Ratenlimit (der alte Tab zahlt nie), nichts an Google', async () => {
+    const t = mitPruefung(async (p) => (p.konto === MARKE_A ? 'konto_gewechselt' : 'ok'));
+    for (let i = 0; i < 8; i++) {
+        const a = await t.route.behandle(anfrage('alice', { kennel: 'mein-kennel', konto: MARKE_A }));
+        assert.equal(a.status, 409);
+        assert.equal(feld(a).fehler, 'konto_gewechselt');
+    }
+    assert.equal(t.h.aufrufe.length, 0, 'nichts an Google');
+    assert.deepEqual(t.gefragt[0], {
+        kennel: 'mein-kennel',
+        nutzerId: 'alice',
+        pruefung: { konto: MARKE_A, ohneKarte: false, faehigkeit: 'token:gemini' },
+    });
+    // Das Minutenlimit (6) ist unberuehrt: die abgewiesenen Versuche haben nichts gebucht.
+    for (let i = 0; i < 6; i++) {
+        const ok = await t.route.behandle(anfrage('alice', { kennel: 'mein-kennel', konto: 'KontoBBBBBBBBBBBBBBB2' }));
+        assert.equal(ok.status, 200, 'Versuch ' + i);
+    }
+});
+
+test('Nira 6: Besucher-Route — ein anonymer Tab, dessen Geraet inzwischen angemeldet ist, bekommt konto_gewechselt (gegen den echten Nutzer)', async () => {
+    const t = mitPruefung(async () => 'konto_gewechselt');
+    const a = await t.besucher.behandle(anfrage('bob', { kennel: 'mein-kennel', konto: MARKE_A }));
+    assert.equal(a.status, 409);
+    assert.equal(feld(a).fehler, 'konto_gewechselt');
+    assert.equal(t.gefragt[0].nutzerId, 'bob', 'gefragt mit dem Nutzer der Sitzung, nicht mit dem genullten');
+});
+
+test('Nira 6: ohneKarte — der Server deckt es nicht mehr → 409 karte_noetig nach dem Ratenlimit; deckt er es → Token', async () => {
+    let urteil = 'karte_noetig';
+    const t = mitPruefung(async (p) => (p.ohneKarte ? urteil : 'ok'));
+    const body = { kennel: 'mein-kennel', konto: MARKE_A, erlaubnis: SCHLUESSEL, ohneKarte: true };
+    const nein = await t.route.behandle(anfrage('alice', body));
+    assert.equal(nein.status, 409);
+    assert.equal(feld(nein).fehler, 'karte_noetig');
+    assert.equal(t.h.aufrufe.length, 0);
+    assert.deepEqual(t.gefragt[1].pruefung, { konto: MARKE_A, erlaubnis: SCHLUESSEL, ohneKarte: true, faehigkeit: 'token:gemini' });
+    urteil = 'ok';
+    const ja = await t.route.behandle(anfrage('alice', body));
+    assert.equal(ja.status, 200);
+    // Mit Karte (ohne ohneKarte) nur die Marke, kein zweites Urteil.
+    const vorher = t.gefragt.length;
+    urteil = 'karte_noetig';
+    const mitKarte = await t.route.behandle(anfrage('alice', { kennel: 'mein-kennel', konto: MARKE_A, erlaubnis: SCHLUESSEL }));
+    assert.equal(mitKarte.status, 200);
+    assert.equal(t.gefragt.length, vorher + 1);
+});
+
+test('Nira 6: fail-safe — ohne Host-Methode oder wenn sie wirft: ohneKarte → karte_noetig, eine reine Marke wird nicht geprueft', async () => {
+    const ohne = mitKennel(besitzerFund, { eigenSicher: async () => true });
+    const a = await ohne.route.behandle(anfrage('alice', { kennel: 'k', konto: MARKE_A, ohneKarte: true }));
+    assert.equal(a.status, 409);
+    assert.equal(feld(a).fehler, 'karte_noetig');
+    assert.equal((await ohne.route.behandle(anfrage('alice', { kennel: 'k', konto: MARKE_A }))).status, 200);
+    const wirft = mitPruefung(async () => {
+        throw new Error('DB weg');
+    });
+    const b = await wirft.route.behandle(anfrage('alice', { kennel: 'k', konto: MARKE_A, ohneKarte: true }));
+    assert.equal(feld(b).fehler, 'karte_noetig');
+    assert.ok(wirft.h.logs.some((l) => l.text === '[gemini] token: shell_pruefung_unlesbar'));
+    assert.equal((await wirft.route.behandle(anfrage('alice', { kennel: 'k', konto: MARKE_A }))).status, 200);
+    const fremd = mitPruefung(async () => 'vielleicht');
+    assert.equal(feld(await fremd.route.behandle(anfrage('alice', { kennel: 'k', ohneKarte: true }))).fehler, 'karte_noetig');
+});
+
+test('Nira 6: Felder nur in fester Form — falsche Marke, ohneKarte als Text oder ohne Kennel fragen den Server nicht', async () => {
+    const t = mitPruefung(async () => 'konto_gewechselt');
+    for (const body of [
+        { kennel: 'k', konto: 'kurz' },
+        { kennel: 'k', konto: '"><x>1234567890123456' },
+        { kennel: 'k', ohneKarte: 'true' },
+        { konto: MARKE_A, ohneKarte: true },
+    ]) {
+        const a = await t.route.behandle(anfrage('alice', body));
+        assert.equal(a.status, 200, JSON.stringify(body));
+    }
+    assert.equal(t.gefragt.length, 0);
 });

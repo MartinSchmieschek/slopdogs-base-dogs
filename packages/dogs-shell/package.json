@@ -1,7 +1,7 @@
 {
   "name": "@martinschmieschek/slopdogs-dogs-shell",
-  "version": "0.1.0",
-  "description": "Kennel-Shell-Prototyp: feste Shell-Seite unter /api/shell/k/:kennelId, die einen Kennel im Rahmen zeigt und ihm das Mikrofon per WebRTC reicht (Plugin `shell`)",
+  "version": "0.2.0",
+  "description": "Kennel-Shell: legt sich serverseitig um das HTML eines Kennels mit angemeldeten Faehigkeiten (sandboxed srcdoc) und reicht ihm Geraete, Token und Bewertung nur per Klick im Top-Dokument (Plugin `shell`)",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "exports": {

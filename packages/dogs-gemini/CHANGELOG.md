@@ -1,5 +1,30 @@
 # @martinschmieschek/slopdogs-dogs-gemini
 
+## 0.2.1
+
+### Patch Changes
+
+- The token locks only the model. `auth_tokens.create` now also sends `fieldMask: "model"` (new constant `GEMINI_TOKEN_FELDMASKE`). Per the `AuthToken.fieldMask` reference, a non-empty mask means only the named fields of `bidiGenerateContentSetup` overwrite the setup of the Live connection. Without a mask, Google took the setup entirely from the token and ignored the page's setup (system instruction, `generationConfig` incl. `speechConfig`, `tools`, input/output audio transcription, `realtimeInputConfig`). The model stays fixed (`models/gemini-4-live`); everything else now comes from the page that opens the session. This also holds on the visitor route with the kennel owner's key: the kennel page decides prompt and tools, not the package. The client body is still never read.
+- Token lifetime per path instead of 5 minutes for everyone (`expireTime`). With 5 minutes the running conversation died with close code 1011. Only the running session lives longer, including its resumptions (reconnecting with the same token works until `expireTime`; a resumption does not count as a use): `newSessionExpireTime` stays 1 minute and `uses` stays 1, so a leaked token still cannot open a second session.
+    - **30 minutes** (`GEMINI_TOKEN_LEBENSDAUER_MS`, Google's default) only where no foreign code gets the token: the user's own key without `kennel` in the body (session route, same origin only; kennel code always runs with origin null and the shell always sends `{ kennel }`), and the user's own key in their own, safe kennel — new optional host method `kennelEigenSicher(kennelId, nutzerId): Promise<boolean>` (same rule as `DogRunPolicy.verbindungsLueckeGrund`: visitor is the owner, kennel and all own dogs confirmed, no foreign hands; the server attaches it only to the host of plugin `gemini`).
+    - **10 minutes** (new `GEMINI_TOKEN_LEBENSDAUER_KURZ_MS`) for the kennel owner's key (session route without own key and the visitor route), for the own key in a foreign or not safe kennel, and fail-safe whenever the host lacks `kennelEigenSicher`, it throws (log `[gemini] token: eigen_sicher_unlesbar`, no text) or it answers anything but `true`.
+    - `GeminiTokenPraeger.anfrage(jetztMs, lebensdauerMs = GEMINI_TOKEN_LEBENSDAUER_MS)` and `praege(key, abbruch?, lebensdauerMs?)`; `ablauf` in the answer mirrors the chosen lifetime. The `GeminiStatus` texts (key list `beschreibung`, ready hint, `mcpGuidance`) name the lifetime per path.
+- Daily limits weighted by lifetime, so the daily budget in token minutes does not grow. New `GEMINI_TOKEN_EINHEIT_MS` (5 minutes, the old lifetime) and `geminiTokenGewicht(lebensdauerMs)` = `ceil(lifetime / unit)`: a 30-minute token weighs 6 units, a 10-minute token 2. The minute windows still count requests (6, 3, 20 per minute); the day windows now sum units with the same numbers as before:
+
+    | Bucket (per 24 h) | Units | Before (0.2.0) | Now |
+    | --- | --- | --- | --- |
+    | per user / anonymous source | 60 | 60 × 5 min = 300 min | 10 × 30 min = 300 min, or 30 × 10 min = 300 min |
+    | owner key per visitor and kennel | 10 | 10 × 5 min = 50 min | 5 × 10 min = 50 min |
+    | owner key per kennel | 200 | 200 × 5 min = 1000 min | 100 × 10 min = 1000 min |
+
+    `GeminiRatenlimit`: `zaehle(key, gewicht = 1)` returns a receipt (`beleg`), `pruefe(key, gewicht = 1)`, `buche(key, gewicht = 1)` returns the receipt, `gibZurueck(key, beleg)` takes the whole weight back, new synchronous `nachbuchen(key, beleg, plus)` checks only the day window for `plus` and raises the weight of that booking (check and book without `await` in between, N8). The day-window wait drops the oldest bookings until there is room (`retry-after`). The token service still counts every attempt first (1 unit, also without a key), then picks key and lifetime, then books the rest of the token's weight before minting; if the day has no room for it: `429 ratenlimit` with `retry-after` (the attempt stays booked, the owner buckets are released). The owner buckets are booked with the short weight right away. If Google gives no token, the weight falls back to the 1-unit attempt. Order and error codes are otherwise unchanged.
+- Server side (not in this package): `SHELL_GEMINI_TAGESDECKEL` goes from 200 to 100 tokens (100 × 10 min = 1000 min, as 200 × 5 min before). The owner's own `tageslimitBesucher` of the key still counts tokens — one count is now one token of up to 10 minutes instead of 5.
+- Still open: the token does not lock `tools` (the page's setup decides, also on the visitor route with the owner's key).
+- **Kennel shell: account mark and start without a card** (Nira 6). With `{ kennel }` the token service now also reads `konto`, `erlaubnis` (both only in the form `^[A-Za-z0-9_-]{16,64}$`) and `ohneKarte` (only `true`); everything else of the body is still ignored. New optional host method `shellStartPruefen(kennelId, nutzerId, { konto?, erlaubnis?, ohneKarte, faehigkeit: 'token:gemini' })` (types `GeminiStartPruefung`, `GeminiStartUrteil`), the same as on the host of plugin `shell`.
+    - An account mark is checked against the real user of the session (also on the visitor route) right after `400 kennel_fehlt` and before anything else, the rate limit included: `409 konto_gewechselt` (an open tab of another account never spends the new account's quota). Without the host method or when it throws, the mark is not checked.
+    - `ohneKarte` is checked after the rate limit: `409 karte_noetig` when the server no longer covers it, and fail-safe without the host method, on a throw (log `[gemini] token: shell_pruefung_unlesbar`, no text) or any other answer.
+- `vergissNutzer` also forgets the owner-key bucket per visitor and kennel (keys `<user>|<kennel>`; new `GeminiRatenlimit.vergissPraefix`). Before, the deleted user's entries stayed there until they expired.
+
 ## 0.2.0
 
 ### Minor Changes
