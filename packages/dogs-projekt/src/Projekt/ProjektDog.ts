@@ -38,6 +38,8 @@ export class ProjektDog extends Dog<ProjektAntwort> {
         'verwerfen | erledigen | einwerfen {titel, kurz?, text?} | eingang_uebernehmen {knoten, ver, als, eltern?} | freigeben | pruefen {knoten, ver, ergebnis: bereit|fragen, fragen?, befund?} | ' +
         'uebernehmen | fertig {knoten, ver, ergebnis: erledigt|fragen|gescheitert, fragen?, befund?, versionen?} | abnehmen {knoten, ver, kurz?} | zurueckweisen {knoten, ver, kurz?, text?} | ' +
         'zuruecksetzen {knoten}. Every change needs knoten and the version "ver" you read; a stale version answers fehler "konflikt" with the current state (aktuell). ' +
+        "A task's title and text are locked while it is in progress or awaiting acceptance (konflikt, grund gesperrt); finishing and accepting need the approved version (grund freigabe_veraltet). " +
+        'Limits: 2000 entries, 200 open inbox items, 50 levels (ungueltig, grund zu_viele_knoten, zu_viele_eingaenge, zu_tief). ' +
         'Answer { projekt, ok, text, weitere?, fortsetzung?, fehler?, grund?, aktuell? }: text is ready to read (at most 3500 characters), "weitere" counts what did not fit, ' +
         '"fortsetzung" { ab } or { vor } tells where to continue. fehler is one of keine_rechte, eingefroren, konflikt, ungueltig, nicht_gefunden, lauf_nicht_eigen, kein_anfrage_body, bindung_tot, kein_projekt. ' +
         'Nothing is cached by the dog (cacheClass live); the server may still serve a landing-scope result for up to 300 s, an MCP snapshot, or conversation context — ' +
