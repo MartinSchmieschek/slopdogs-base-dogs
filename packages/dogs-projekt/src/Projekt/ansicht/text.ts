@@ -7,9 +7,11 @@
  *
  *   K12 · aufgabe · pruefung · v3 · wartet worker · Titel
  *
- * Ueberblick-Zeilen tragen hinten die Zaehler des Zweigs, `wartet`-Zeilen darunter den Pfad der Vorfahren. Passt nicht
- * alles ins Budget, werden die letzten Zeilen weggelassen und als `+N weitere` gezaehlt; bei Detail-Text und Verlauf
- * sagt `fortsetzung`, wo es weitergeht. Eine Form, die nicht zum Vertrag passt, wird nie geraten (`ungueltig`).
+ * Ueberblick-Zeilen tragen hinten die Zaehler des Zweigs, `wartet`-Zeilen hinten die Kurzfassung (` — kurz`) und darunter
+ * den Pfad der Vorfahren; gebaute Versionen (nur ab editor) stehen als `gebaut: <lineageId>@<versionId, 8 Zeichen>`
+ * darunter. Passt nicht alles ins Budget, werden die letzten Zeilen weggelassen und als `+N weitere` gezaehlt; bei
+ * Detail-Text, Verlauf und `wartet` sagt `fortsetzung`, wo es weitergeht (`weiter: ...`). Eingaenge, die die Rolle nicht
+ * sieht, stehen nur als Zahl im Kopf. Eine Form, die nicht zum Vertrag passt, wird nie geraten (`ungueltig`).
  */
 
 import {
@@ -23,6 +25,8 @@ import {
     type ProjektPfadStueck,
     type ProjektSchreibDaten,
     type ProjektVerlaufDaten,
+    type ProjektVersionVerweis,
+    type ProjektWartetFortsetzung,
     type ProjektZaehler,
     type ProjektZeile,
 } from '../typen';
@@ -90,21 +94,48 @@ export class ProjektText {
 
     private static liste(d: ProjektListeDaten): ProjektTextErgebnis {
         const kopf = ProjektText.listenKopf(d);
+        const wartet = d.ansicht === 'wartet';
         const zeilen = d.zeilen.map((z) => {
             let text = ProjektText.zeile(z);
+            if (wartet && typeof z.kurz === 'string' && z.kurz) text += ` — ${z.kurz}`;
             if (z.zaehler) text += ` ${ProjektText.zaehler(z.zaehler)}`;
-            if (d.ansicht === 'wartet' && z.pfad?.length) text += `\n  in: ${ProjektText.pfad(z.pfad)}`;
+            if (wartet && z.pfad?.length) text += `\n  in: ${ProjektText.pfad(z.pfad)}`;
+            if (z.versionen?.length) text += `\n  ${ProjektText.versionen(z.versionen)}`;
             return text;
         });
-        const { text, ausgelassen } = einpassen(kopf, zeilen);
+        const { text, ausgelassen, gezeigt } = einpassen(kopf, zeilen);
         const weitere = (d.weitere > 0 ? d.weitere : 0) + ausgelassen;
-        return weitere > 0 ? { text: `${text}\n+${weitere} weitere`, weitere } : { text: zeilen.length ? text : `${text}\n(leer)` };
+        const weiter = wartet ? ProjektText.wartetWeiter(d, ausgelassen, gezeigt) : null;
+        if (weitere <= 0 && !weiter) return { text: zeilen.length ? text : `${text}\n(leer)` };
+        const schluss = [weitere > 0 ? `+${weitere} weitere` : '', weiter ? `weiter: vor=${weiter.vor} am=${weiter.am}` : '']
+            .filter(Boolean)
+            .join(', ');
+        return { text: `${text}\n${schluss}`, ...(weitere > 0 ? { weitere } : {}), ...(weiter ? { fortsetzung: weiter } : {}) };
+    }
+
+    /**
+     * Wo `wartet` weitergeht: wurden Zeilen ausgelassen, nach der letzten gezeigten (ihr `geaendert` und `nr`; ohne
+     * `geaendert` keine Fortsetzung — sonst fehlten die ausgelassenen); sonst dort, wo der Server aufgehoert hat.
+     */
+    private static wartetWeiter(d: ProjektListeDaten, ausgelassen: number, gezeigt: number): ProjektWartetFortsetzung | null {
+        if (ausgelassen > 0) {
+            const letzte = d.zeilen[gezeigt - 1];
+            return letzte && Number.isSafeInteger(letzte.geaendert) ? { vor: letzte.nr, am: letzte.geaendert! } : null;
+        }
+        const f = d.fortsetzung;
+        return f && Number.isSafeInteger(f.vor) && Number.isSafeInteger(f.am) ? { vor: f.vor, am: f.am } : null;
     }
 
     private static listenKopf(d: ProjektListeDaten): string {
-        if (d.ansicht === 'wartet') return `${d.titel} · wartet auf ${d.auf ?? 'mensch'}`;
-        if (d.ansicht === 'knoten') return `${d.titel} · ${d.knoten ? `unter K${d.knoten}` : 'oberste Ebene'}`;
-        return d.titel;
+        const verborgen = d.verborgeneEingaenge && d.verborgeneEingaenge > 0 ? ` · ${d.verborgeneEingaenge} Eingaenge nicht sichtbar` : '';
+        if (d.ansicht === 'wartet') return `${d.titel} · wartet auf ${d.auf ?? 'mensch'}${verborgen}`;
+        if (d.ansicht === 'knoten') return `${d.titel} · ${d.knoten ? `unter K${d.knoten}` : 'oberste Ebene'}${verborgen}`;
+        return `${d.titel}${verborgen}`;
+    }
+
+    /** `gebaut: kennel-a@e5f3accc, kennel-b@v2` — die Versions-ID auf 8 Zeichen gekuerzt. */
+    private static versionen(versionen: readonly ProjektVersionVerweis[]): string {
+        return `gebaut: ${versionen.map((v) => `${v.lineageId}@${String(v.versionId).slice(0, 8)}`).join(', ')}`;
     }
 
     /** `[mensch 2 · worker 1 · offen 3 · in_arbeit 1 · erledigt 4]`, nur was nicht null ist; ohne alles leer. */
@@ -129,6 +160,7 @@ export class ProjektText {
         const kopf: string[] = [ProjektText.zeile(k) + gehalten];
         if (k.pfad?.length) kopf.push(`Pfad: ${ProjektText.pfad(k.pfad)}`);
         if (k.kurz) kopf.push(k.kurz);
+        if (k.versionen?.length) kopf.push(ProjektText.versionen(k.versionen));
         const rest: string[] = [];
         if (d.fragen?.length) rest.push('Offene Fragen:', ...d.fragen.map((f) => `  ${ProjektText.zeile(f)}`));
         if (d.ereignisse?.length) rest.push('Ereignisse:', ...d.ereignisse.map((e) => `  ${ProjektText.ereignis(e)}`));

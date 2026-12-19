@@ -82,7 +82,6 @@ export interface ProjektEinstellung {
     readonly einwerfen: 'anonym' | 'leser' | 'editor' | 'besitzer';
     readonly schreiben: 'leser' | 'editor' | 'besitzer';
     readonly freigeben: 'editor' | 'besitzer';
-    readonly freigebenGemini: boolean;
     readonly worker: 'leser' | 'editor' | 'besitzer';
     readonly abnahme: 'editor' | 'besitzer';
     readonly binden: 'editor' | 'besitzer';
@@ -100,6 +99,21 @@ export interface ProjektBindungSicht {
     readonly gebundenAls: string;
     readonly lebt: boolean;
     readonly grund: 'kennel_fehlt' | 'neu_angelegt' | 'binder_ohne_recht' | 'unbekannt' | null;
+    /** Nur bei Art `lauscher`: laeuft er, oder warum ruht er; Merker der Zustellung. */
+    readonly lauscher?: ProjektLauscherZustand | null;
+}
+
+/** Wie `ProjektLauscherZustand` (ms seit 1970). */
+export interface ProjektLauscherZustand {
+    readonly laeuft: boolean;
+    /** Warum er ruht (z. B. editoren, nicht_bestaetigt, fremde_dogs, binder_nicht_besitzer, gesperrt, unbekannt); null wenn er laeuft. */
+    readonly grund: string | null;
+    /** Bis zu diesem Ereignis ist zugestellt. */
+    readonly gemeldetBis: number;
+    /** Vor diesem Zeitpunkt kein neuer Lauf (Mindestabstand oder Rueckfall nach Fehlschlaegen). */
+    readonly sperreBis: number | null;
+    readonly fehlerFolge: number;
+    readonly letzterLauf: number | null;
 }
 
 /** Wie `ProjektSicht`. */
@@ -202,6 +216,12 @@ export interface ProjektZaehler {
     readonly erledigt: number;
 }
 
+/** Ein gebauter Stand aus `fertig` (Ereignis `gebaut`, Feld `versionen`). */
+export interface ProjektVersionVerweis {
+    readonly lineageId: string;
+    readonly versionId: string;
+}
+
 /** Eine Zeile einer Liste: `nr`/`art`/`status`/`wartetAuf`/`titel`/`ver` immer, `zaehler` nur im Ueberblick. */
 export interface ProjektZeile {
     readonly nr: number;
@@ -213,6 +233,21 @@ export interface ProjektZeile {
     readonly zaehler?: ProjektZaehler;
     /** Vorfahren von oben nach unten (nur wo die Ansicht sie braucht: `wartet`, `detail`). Leer/fehlt = oberste Ebene. */
     readonly pfad?: readonly ProjektPfadStueck[];
+    /** Nur `wartet`: die Kurzfassung des Knotens (hoechstens 280 Zeichen). */
+    readonly kurz?: string;
+    /** Nur `wartet`: geaendertAm (ms) — mit `nr` der Cursor der Fortsetzung. */
+    readonly geaendert?: number;
+    /**
+     * Die zuletzt gebauten Staende einer Aufgabe (`fertig` mit `versionen`): im Detail der Aufgabe und in `wartet` bei
+     * `abnahme`. Nur ab Rolle editor — Lesende und Anonyme bekommen das Feld nie.
+     */
+    readonly versionen?: readonly ProjektVersionVerweis[];
+}
+
+/** Fortsetzung von `wartet`: die naechste Seite beginnt nach dem Knoten `vor` mit geaendertAm `am` (Query `vor`, `am`). */
+export interface ProjektWartetFortsetzung {
+    readonly vor: number;
+    readonly am: number;
 }
 
 export interface ProjektPfadStueck {
@@ -233,9 +268,11 @@ export interface ProjektEreignisZeile {
 }
 
 /**
- * `ueberblick` (Standard), `wartet`, `knoten`: Zeilen in der Reihenfolge der Ansicht. Der Server liefert hoechstens `n`
- * Zeilen (n = 30, `wartet`: n+1 gelesen, n gezeigt); `weitere` = was darueber hinaus da waere (0, wenn alles da ist).
- * `titel` = Projekttitel. `knoten` = Wurzel einer Teilbaum-Ansicht (`knoten`), sonst null.
+ * `ueberblick` (Standard), `wartet`, `knoten`: Zeilen in der Reihenfolge der Ansicht. Der Server liefert hoechstens 30
+ * Zeilen (`wartet`: `n`, Standard 30, hoechstens 50); `weitere` = was darueber hinaus da waere (0, wenn alles da ist;
+ * in `wartet` der Rest hinter der Seite). `titel` = Projekttitel. `knoten` = Wurzel einer Teilbaum-Ansicht (`knoten`),
+ * sonst null. `verborgeneEingaenge` = Eingaenge, die die Rolle (anonym, leser) nicht sieht — nur als Zahl, fehlt bei 0.
+ * `fortsetzung` nur in `wartet`, wenn es weitergeht.
  */
 export interface ProjektListeDaten {
     readonly ansicht: 'ueberblick' | 'wartet' | 'knoten';
@@ -244,6 +281,8 @@ export interface ProjektListeDaten {
     readonly knoten: number | null;
     readonly zeilen: readonly ProjektZeile[];
     readonly weitere: number;
+    readonly verborgeneEingaenge?: number;
+    readonly fortsetzung?: ProjektWartetFortsetzung;
 }
 
 /**
@@ -313,8 +352,8 @@ export interface ProjektKonfliktAktuell {
 //  Teil 3: Die Antwort des Dogs
 // ---------------------------------------------------------------------------------------------------------------
 
-/** Wo es weitergeht: der Wert fuer `ab` (Detail-Text) bzw. `vor` (Verlauf). */
-export type ProjektFortsetzung = { readonly ab: number } | { readonly vor: number };
+/** Wo es weitergeht: der Wert fuer `ab` (Detail-Text), `vor` (Verlauf) bzw. `vor` und `am` (wartet). */
+export type ProjektFortsetzung = { readonly ab: number } | { readonly vor: number } | ProjektWartetFortsetzung;
 
 /** Die Antwort des `ProjektDog`. */
 export interface ProjektAntwort {

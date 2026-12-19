@@ -26,7 +26,6 @@ const SICHT: ProjektSicht = {
         einwerfen: 'leser',
         schreiben: 'editor',
         freigeben: 'besitzer',
-        freigebenGemini: false,
         worker: 'besitzer',
         abnahme: 'besitzer',
         binden: 'editor',

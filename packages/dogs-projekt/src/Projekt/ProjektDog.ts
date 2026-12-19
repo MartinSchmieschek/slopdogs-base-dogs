@@ -9,7 +9,12 @@
  * oder Query wird nie weitergereicht. Kein Cache: jeder Lauf fragt den Server (`cacheClass = 'live'`).
  *
  * Die Anfrage kommt aus dem Body des Laufs (Eltern-Dog `BodyRetriever`, oder ein Dog, der `ProjektAnfragePact` erfuellt),
- * eine Ansicht ersatzweise aus der Query (`ansicht`, `auf`, `knoten`, `tiefe`, `ab`, `vor`, `n`).
+ * eine Ansicht ersatzweise aus der Query (`ansicht`, `auf`, `knoten`, `tiefe`, `ab`, `vor`, `am`, `n`). Ein `op` nur in
+ * der Query wird nie ausgefuehrt: die Antwort ist `kein_anfrage_body` mit dem Weg zum Schreiben.
+ *
+ * Reihenfolge im Kennel: ProjektDog als Lead (oder hinter einer eigenen Seite, die ihn liest), `BodyRetriever` DANACH. Ein
+ * BodyRetriever als Lead gibt nur den Body zurueck — die Antwort des ProjektDog sieht der Aufrufer dann nie. Der Server
+ * bindet einen Kennel (ausser als Lauscher) nur mit `base:ProjektDog` in seinen Dogs.
  */
 
 import { Dog, IHuntingSeason, type IHuntingDog } from '@martinschmieschek/slopdogs-core';
@@ -32,8 +37,10 @@ export class ProjektDog extends Dog<ProjektAntwort> {
     static readonly mcpGuidance: string =
         'ProjektDog reads and writes the project this kennel is bound to (a project is bound to a kennel on the account page, tab "Projects"; one kennel, one binding kind). ' +
         'The project comes only from that binding — a project id in the body or query is ignored. ' +
-        'Reading: no body, or a body without "op"; query or body "ansicht" = ueberblick (default) | wartet {auf: mensch|worker} | knoten {knoten?, tiefe?} | ' +
-        'detail {knoten, ab?} | verlauf {knoten?, vor?, n?}. Writing works ONLY with a body { op, ... } (execute_kennel/run_kennel with body, POST /k/<kennel> with a bearer token) ' +
+        'Kennel order: ProjektDog first (lead) or behind your own page dog that reads it, base:BodyRetriever after it — a BodyRetriever as lead only echoes the body. ' +
+        'Reading: no body, or a body without "op"; query or body "ansicht" = ueberblick (default) | wartet {auf: mensch|worker, n?, vor?+am?} | knoten {knoten?, tiefe?} | ' +
+        'detail {knoten, ab?} | verlauf {knoten?, vor?, n?}. Anonymous callers and readers never see inbox items (eingang): only their number. ' +
+        'Writing works ONLY with a body { op, ... } (execute_kennel/run_kennel with body, POST /k/<kennel> with a bearer token; an op only in the query is never run and answers kein_anfrage_body) ' +
         'and only in a run of your own kennel: op = anlegen {art, titel, kurz?, text?, eltern?} | aendern {knoten, ver, titel?, kurz?, text?} | vorlegen | antworten {knoten, ver, text, kurz?} | ' +
         'verwerfen | erledigen | einwerfen {titel, kurz?, text?} | eingang_uebernehmen {knoten, ver, als, eltern?} | freigeben | pruefen {knoten, ver, ergebnis: bereit|fragen, fragen?, befund?} | ' +
         'uebernehmen | fertig {knoten, ver, ergebnis: erledigt|fragen|gescheitert, fragen?, befund?, versionen?} | abnehmen {knoten, ver, kurz?} | zurueckweisen {knoten, ver, kurz?, text?} | ' +
@@ -41,7 +48,7 @@ export class ProjektDog extends Dog<ProjektAntwort> {
         "A task's title and text are locked while it is in progress or awaiting acceptance (konflikt, grund gesperrt); finishing and accepting need the approved version (grund freigabe_veraltet). " +
         'Limits: 2000 entries that are not discarded (discarded ones do not count; worker questions, a reported failure and a rejection may use a reserve of 50), 200 open inbox items, 50 levels (ungueltig, grund zu_viele_knoten, zu_viele_eingaenge, zu_tief). ' +
         'Answer { projekt, ok, text, weitere?, fortsetzung?, fehler?, grund?, aktuell? }: text is ready to read (at most 3500 characters), "weitere" counts what did not fit, ' +
-        '"fortsetzung" { ab } or { vor } tells where to continue. fehler is one of keine_rechte, eingefroren, konflikt, ungueltig, nicht_gefunden, lauf_nicht_eigen, kein_anfrage_body, bindung_tot, kein_projekt. ' +
+        '"fortsetzung" { ab }, { vor } or for wartet { vor, am } tells where to continue. fehler is one of keine_rechte, eingefroren, konflikt, ungueltig, nicht_gefunden, lauf_nicht_eigen, kein_anfrage_body, bindung_tot, kein_projekt. ' +
         'Nothing is cached by the dog (cacheClass live); the server may still serve a landing-scope result for up to 300 s, an MCP snapshot, or conversation context — ' +
         'read again with a fresh run when the state matters.';
 
@@ -58,7 +65,8 @@ export class ProjektDog extends Dog<ProjektAntwort> {
     get description(): string {
         return (
             'Reads and writes the project the kennel is bound to (nodes: bereich, aufgabe, frage, entscheidung, eingang; events). ' +
-            'Views (no body needed): ueberblick, wartet {auf}, knoten {knoten, tiefe}, detail {knoten, ab}, verlauf {knoten, vor, n}. ' +
+            'Views (no body needed): ueberblick, wartet {auf, n, vor+am}, knoten {knoten, tiefe}, detail {knoten, ab}, verlauf {knoten, vor, n}. ' +
+            'Put ProjektDog first (lead) and base:BodyRetriever after it. ' +
             'Operations (only with a body { op, ... }, in your own kennel run): anlegen, aendern, vorlegen, antworten, verwerfen, erledigen, einwerfen, ' +
             'eingang_uebernehmen, freigeben, pruefen, uebernehmen, fertig, abnehmen, zurueckweisen, zuruecksetzen. The server checks every right; ' +
             'the project id comes only from the binding, never from the body. Answers { projekt, ok, text, weitere?, fortsetzung?, fehler?, grund?, aktuell? } ' +
@@ -93,6 +101,12 @@ export class ProjektDog extends Dog<ProjektAntwort> {
     };
 }
 
+/** Die Antwort auf einen Schreibversuch nur ueber die Query. */
+export const PROJEKT_TEXT_OHNE_BODY =
+    'kein_anfrage_body: op_in_query — an op in the query is never executed. Write with a request body { op, ... }: ' +
+    'MCP execute_kennel/run_kennel with body, POST /k/<kennel> with a bearer token, or the shell of a page (gemini binding). ' +
+    'Without op you get a view (ansicht).';
+
 /** Der Ablauf eines Aufrufs ohne Dog-Huelle (auch fuer Tests). */
 export class ProjektAblauf {
     static async antworte(kontext: ProjektLaufKontext | undefined, body: unknown): Promise<ProjektAntwort> {
@@ -102,7 +116,12 @@ export class ProjektAblauf {
             const luecke = (await kontext.projektLuecke?.()) ?? null;
             return ProjektAblauf.fehler(null, luecke?.fehler ?? 'kein_projekt', luecke?.grund);
         }
-        const anfrage = ProjektAnfrage.bereinige(body, kontext.rohParameter ? (name) => kontext.rohParameter!(name) : undefined);
+        const query = kontext.rohParameter ? (name: string) => kontext.rohParameter!(name) : undefined;
+        // Ein op nur in der Query: nie weiterreichen (ein POST mit leerem Body haette sonst einen Body) und nie still zur Ansicht.
+        if (ProjektAnfrage.opNurInQuery(body, query)) {
+            return ProjektAblauf.fehler(lauf.projekt, 'kein_anfrage_body', 'op_in_query', PROJEKT_TEXT_OHNE_BODY);
+        }
+        const anfrage = ProjektAnfrage.bereinige(body, query);
         const ergebnis = await lauf.handle(anfrage);
         if (!ergebnis.ok) {
             const text =

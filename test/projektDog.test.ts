@@ -14,6 +14,7 @@ import {
     ProjektAnfrage,
     ProjektAnfragePact,
     ProjektDog,
+    PROJEKT_TEXT_OHNE_BODY,
     ProjektText,
     type IProjektLauf,
     type ProjektLaufErgebnis,
@@ -368,4 +369,140 @@ test('Kennel-Lauf: BodyRetriever als Eltern-Dog liefert den Body, die Attrappe s
     assert.equal(ran?.__error, undefined);
     assert.equal(ran?.collected?.ok, true);
     assert.deepEqual(gesehen[0], { ansicht: 'verlauf', n: 5 });
+});
+
+test('Anfrage: `am` fuer die Fortsetzung von wartet; op nur in der Query erkannt, op im Body geht vor', () => {
+    const query: Record<string, string> = { ansicht: 'wartet', vor: '12', am: '1797714504870', n: '5' };
+    assert.deepEqual(
+        ProjektAnfrage.bereinige(undefined, (n) => query[n] ?? null),
+        {
+            ansicht: 'wartet',
+            vor: 12,
+            am: 1797714504870,
+            n: 5,
+        },
+    );
+    const mitOp = (q: Record<string, string>) => (n: string) => q[n] ?? null;
+    assert.equal(ProjektAnfrage.opNurInQuery(undefined, mitOp({ op: 'anlegen' })), true);
+    assert.equal(ProjektAnfrage.opNurInQuery({}, mitOp({ op: 'anlegen' })), true);
+    assert.equal(ProjektAnfrage.opNurInQuery({ ansicht: 'detail' }, mitOp({ op: 'x' })), true);
+    assert.equal(ProjektAnfrage.opNurInQuery({ op: 'vorlegen' }, mitOp({ op: 'anlegen' })), false);
+    assert.equal(ProjektAnfrage.opNurInQuery(undefined, mitOp({ op: ' ' })), false);
+    assert.equal(ProjektAnfrage.opNurInQuery(undefined, mitOp({})), false);
+    assert.equal(ProjektAnfrage.opNurInQuery(undefined), false);
+});
+
+test('Ablauf: op nur in der Query → kein_anfrage_body mit dem Weg zum Schreiben, handle nie gerufen', async () => {
+    const { lauf: l, gesehen } = lauf({
+        ok: true,
+        projekt: 'abc123def456',
+        daten: { ansicht: 'ueberblick', titel: 'P', knoten: null, weitere: 0, zeilen: [] },
+    });
+    const kontext: ProjektLaufKontext = {
+        projekt: async () => l,
+        rohParameter: (n) => ({ op: 'anlegen', art: 'frage', titel: 'GET schreibt' })[n] ?? null,
+    };
+    for (const body of [undefined, {}, { ansicht: 'knoten' }]) {
+        const a = await ProjektAblauf.antworte(kontext, body);
+        assert.deepEqual(
+            [a.ok, a.fehler, a.grund, a.projekt],
+            [false, 'kein_anfrage_body', 'op_in_query', 'abc123def456'],
+            JSON.stringify(body),
+        );
+        assert.equal(a.text, PROJEKT_TEXT_OHNE_BODY);
+        assert.match(a.text, /request body \{ op, \.\.\. \}/);
+    }
+    assert.equal(gesehen.length, 0, 'nichts an den Server');
+    // Ein op im Body geht vor: der Body ist die Anfrage.
+    await ProjektAblauf.antworte(kontext, { op: 'vorlegen', knoten: 2, ver: 1 });
+    assert.deepEqual(gesehen[0], { op: 'vorlegen', knoten: 2, ver: 1 });
+});
+
+test('Text: wartet mit Kurzfassung, Versionen, verborgenen Eingaengen und Fortsetzung {vor, am}', () => {
+    const w = ProjektText.aus({
+        ansicht: 'wartet',
+        auf: 'mensch',
+        titel: 'P',
+        knoten: null,
+        weitere: 3,
+        verborgeneEingaenge: 2,
+        fortsetzung: { vor: 7, am: 1700 },
+        zeilen: [
+            {
+                ...zeile(7),
+                status: 'abnahme',
+                wartetAuf: 'mensch',
+                kurz: 'Fundament gegossen',
+                geaendert: 1700,
+                versionen: [{ lineageId: 'pd-demo-voll', versionId: 'e5f3accc-1111-2222' }],
+            },
+        ],
+    })!;
+    assert.match(w.text, /^P · wartet auf mensch · 2 Eingaenge nicht sichtbar\n/);
+    assert.match(w.text, /K7 · aufgabe · abnahme · v3 · wartet mensch · Titel 7 — Fundament gegossen/);
+    assert.match(w.text, /\n {2}gebaut: pd-demo-voll@e5f3accc\n/);
+    assert.match(w.text, /\+3 weitere, weiter: vor=7 am=1700$/);
+    assert.deepEqual([w.weitere, w.fortsetzung], [3, { vor: 7, am: 1700 }]);
+
+    // Das Budget laesst Zeilen weg: weiter geht es nach der letzten gezeigten Zeile, nicht dort, wo der Server aufhoerte.
+    const viele = Array.from({ length: 50 }, (_, i) => ({ ...zeile(100 - i), kurz: 'k'.repeat(280), geaendert: 5000 - i }));
+    const t = ProjektText.aus({
+        ansicht: 'wartet',
+        auf: 'mensch',
+        titel: 'P',
+        knoten: null,
+        weitere: 9,
+        fortsetzung: { vor: 51, am: 4951 },
+        zeilen: viele,
+    })!;
+    assert.ok(t.text.length <= PROJEKT_TEXT_BUDGET, `Laenge ${t.text.length}`);
+    const gezeigt = t.text.split('\n').filter((l) => l.startsWith('K')).length;
+    assert.ok(gezeigt > 0 && gezeigt < 50);
+    assert.deepEqual(t.fortsetzung, { vor: 100 - gezeigt + 1, am: 5000 - gezeigt + 1 });
+    assert.equal(t.weitere, 9 + 50 - gezeigt);
+    // Ohne `geaendert` keine Fortsetzung (sonst fehlten die weggelassenen Zeilen).
+    const ohne = ProjektText.aus({
+        ansicht: 'wartet',
+        titel: 'P',
+        knoten: null,
+        weitere: 0,
+        zeilen: viele.map((z) => ({ ...z, geaendert: undefined })),
+    })!;
+    assert.equal(ohne.fortsetzung, undefined);
+    assert.ok((ohne.weitere ?? 0) > 0);
+    // Kurzfassung nur in wartet, nicht im Ueberblick.
+    const ue = ProjektText.aus({
+        ansicht: 'ueberblick',
+        titel: 'P',
+        knoten: null,
+        weitere: 0,
+        zeilen: [{ ...zeile(1), kurz: 'nicht hier' }],
+    })!;
+    assert.doesNotMatch(ue.text, /nicht hier/);
+});
+
+test('Text: Detail einer Aufgabe zeigt die gebauten Versionen', () => {
+    const d = ProjektText.aus({
+        ansicht: 'detail',
+        knoten: {
+            ...zeile(4),
+            status: 'abnahme',
+            kurz: 'Kurz',
+            freigabeVer: 1,
+            geprueftVer: 1,
+            genommen: false,
+            vonDir: false,
+            versionen: [
+                { lineageId: 'k-a', versionId: '0123456789abcdef' },
+                { lineageId: 'k-b', versionId: 'v2' },
+            ],
+        },
+        text: '',
+        textAb: 0,
+        textGesamt: 0,
+        fortsetzung: null,
+        ereignisse: [],
+        fragen: [],
+    })!;
+    assert.equal(d.text.split('\n')[2], 'gebaut: k-a@01234567, k-b@v2');
 });

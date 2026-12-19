@@ -9,6 +9,8 @@
  * erste Reinigung und entscheidet nichts ueber Rechte.
  *
  * Eine Operation, die es nicht gibt, bleibt als `{ op: 'unbekannt' }` stehen: der Server meldet dafuer `ungueltig`.
+ * Ein `op` nur in der Query (kein `op` im Body) wird nie weitergereicht: `opNurInQuery` erkennt den Schreibversuch ohne Body,
+ * der Dog antwortet dann `kein_anfrage_body` statt still eine Ansicht zu liefern.
  */
 
 /** Die Operationen mit Body (wie `PROJEKT_OPS` in core, ohne die Ansicht). */
@@ -30,8 +32,8 @@ const FELDER_JE_OP: Readonly<Record<string, readonly string[]>> = {
     zuruecksetzen: ['knoten'],
 };
 
-/** Felder der Ansichten (ohne `op`). */
-const FELDER_ANSICHT: readonly string[] = ['ansicht', 'auf', 'knoten', 'tiefe', 'ab', 'vor', 'n'];
+/** Felder der Ansichten (ohne `op`); `am` gehoert mit `vor` zur Fortsetzung von `wartet`. */
+const FELDER_ANSICHT: readonly string[] = ['ansicht', 'auf', 'knoten', 'tiefe', 'ab', 'vor', 'am', 'n'];
 
 const GRENZE_TITEL = 120;
 const GRENZE_KURZ = 280;
@@ -47,7 +49,7 @@ const GRENZE_JE_TEXTFELD: Readonly<Record<string, number>> = {
     befund: GRENZE_TEXT,
 };
 
-const ZAHLENFELDER: ReadonlySet<string> = new Set(['knoten', 'ver', 'eltern', 'ab', 'vor', 'n', 'tiefe']);
+const ZAHLENFELDER: ReadonlySet<string> = new Set(['knoten', 'ver', 'eltern', 'ab', 'vor', 'am', 'n', 'tiefe']);
 
 const WERTE_JE_FELD: Readonly<Record<string, readonly string[]>> = {
     art: ['bereich', 'aufgabe', 'frage', 'entscheidung', 'eingang'],
@@ -70,6 +72,17 @@ export class ProjektAnfrage {
         if (op === undefined || op === null) return ProjektAnfrage.ansicht(roh, query);
         if (typeof op !== 'string' || !Object.hasOwn(FELDER_JE_OP, op)) return { op: 'unbekannt' };
         return { op, ...ProjektAnfrage.felder(roh, FELDER_JE_OP[op]) };
+    }
+
+    /**
+     * Ein Schreibversuch ohne Body: `op` steht nur in der Query (GET /k/…?op=…, MCP `query`), der Body hat keins. Der Dog
+     * reicht ihn nie weiter — ein `op` aus der Query wird nie ausgefuehrt.
+     */
+    static opNurInQuery(body: unknown, query?: (name: string) => string | null): boolean {
+        const roh: Roh = istObjekt(body) ? body : {};
+        if (roh.op !== undefined && roh.op !== null) return false;
+        const op = query?.('op');
+        return typeof op === 'string' && op.trim().length > 0;
     }
 
     private static ansicht(roh: Roh, query?: (name: string) => string | null): Record<string, unknown> {
