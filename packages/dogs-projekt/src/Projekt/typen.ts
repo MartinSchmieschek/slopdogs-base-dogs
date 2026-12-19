@@ -257,7 +257,10 @@ export interface ProjektDetailDaten {
         readonly kurz: string;
         readonly freigabeVer: number | null;
         readonly geprueftVer: number | null;
-        readonly nimmtVon: string | null;
+        /** Ein Worker haelt die Aufgabe (`in_arbeit`) — wer, verraet der Server nicht (keine Nutzer-ID). */
+        readonly genommen: boolean;
+        /** Der Lesende ist selbst der Halter. */
+        readonly vonDir: boolean;
     };
     readonly text: string;
     readonly textAb: number;

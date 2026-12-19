@@ -213,7 +213,8 @@ test('Text: Verlauf und Detail mit Fortsetzung', () => {
             kurz: 'Kurzfassung',
             freigabeVer: null,
             geprueftVer: null,
-            nimmtVon: null,
+            genommen: false,
+            vonDir: false,
             pfad: [{ nr: 1, titel: 'Wurzel' }],
         },
         text: 'a'.repeat(5000),
@@ -230,6 +231,22 @@ test('Text: Verlauf und Detail mit Fortsetzung', () => {
     const naechstes = (d.fortsetzung as { ab: number }).ab;
     assert.ok(naechstes > 1000 && naechstes < 6000);
     assert.match(d.text, new RegExp(`weiter: ab=${naechstes}$`));
+    assert.doesNotMatch(d.text, /genommen/);
+
+    // Gehalten: ohne Nutzer-ID, nur ob — und ob vom Lesenden selbst.
+    const gehalten = (genommen: boolean, vonDir: boolean): string =>
+        ProjektText.aus({
+            ansicht: 'detail',
+            knoten: { ...zeile(4), status: 'in_arbeit', kurz: '', freigabeVer: 1, geprueftVer: 1, genommen, vonDir },
+            text: '',
+            textAb: 0,
+            textGesamt: 0,
+            fortsetzung: null,
+            ereignisse: [],
+            fragen: [],
+        })!.text.split('\n')[0];
+    assert.match(gehalten(true, false), /\(genommen\)$/);
+    assert.match(gehalten(true, true), /\(genommen, von dir\)$/);
 });
 
 test('Text: Schreib-Ergebnis, Konflikt, unbekannte Form', () => {

@@ -124,7 +124,9 @@ export class ProjektText {
 
     private static detail(d: ProjektDetailDaten): ProjektTextErgebnis {
         const k = d.knoten;
-        const kopf: string[] = [ProjektText.zeile(k)];
+        // Wer die Aufgabe haelt, sagt der Server nicht — nur ob, und ob der Lesende selbst.
+        const gehalten = k.vonDir ? ' (genommen, von dir)' : k.genommen ? ' (genommen)' : '';
+        const kopf: string[] = [ProjektText.zeile(k) + gehalten];
         if (k.pfad?.length) kopf.push(`Pfad: ${ProjektText.pfad(k.pfad)}`);
         if (k.kurz) kopf.push(k.kurz);
         const rest: string[] = [];
