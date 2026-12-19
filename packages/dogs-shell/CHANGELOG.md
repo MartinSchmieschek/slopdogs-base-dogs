@@ -1,5 +1,41 @@
 # @martinschmieschek/slopdogs-dogs-shell
 
+## 0.3.0
+
+### Minor Changes
+
+- **New capability `kennel_lauf`: the page lets the shell run a linked kennel with the visitor's session.** It is the last entry of
+  `SHELL_FAEHIGKEITEN` (no browser function, so `Permissions-Policy` is unchanged). The server names the targets when it builds the
+  page: new optional field `ShellKennelInfo.laufZiele` (lineage ids from the shell kennel's column `shellLaufZiele`, which only its owner
+  sets; at most 10). The page carries them as `data-lauf-ziele`, only ids of the kennel id form, without duplicates, only with
+  `kennel_lauf` registered (`laufZieleAus`); `shell:hallo-antwort` names them as `laufZiele`.
+    - **Protocol (request and answer, not start and stop).** The kennel sends `shell:anfrage { faehigkeit: 'kennel_lauf', optionen:
+      { anfrage, ziel, query?, body? } }` with its own request id (`^[A-Za-z0-9_-]{1,64}$`). Every answer, also every refusal, is
+      `shell:lauf-antwort { faehigkeit: 'kennel_lauf', anfrage, ok, status?, json?, fehler? }` with the same id, never `shell:abgelehnt`.
+    - **The target only from the server's list.** A `ziel` that is not in `laufZiele`, a visitor who is not signed in, a kennel without
+      `kennel_lauf`, a query that is not flat strings (at most 20 keys, values up to 500 characters) or a body over 8 KB (UTF-8) is refused
+      before anything goes to the network (`ziel_nicht_erlaubt`, `anmeldung_noetig`, `nicht_angemeldet`, `query_ungueltig`, `zu_gross`).
+    - **One card on first use.** "Dein Kennel „…“ möchte den verknüpften Kennel mit deiner Anmeldung lesen und darin schreiben." with the
+      targets; "Immer für diesen Kennel" remembers it under the permission key like every permission, "Einmal" until the page reloads,
+      "Nein" and the 60 s timeout answer every waiting request and the capability rests 30 s. Requests that arrive while the card is up
+      wait behind it. Afterwards every run goes without a card and the handle flashes ("Verknüpfter Kennel gelaufen"). The menu shows
+      "Verknüpfte Kennels" with "Aus" for the page's consent; "Widerrufen" also lists a remembered `kennel_lauf`.
+    - **The run.** `POST /api/shell/lauf` with `credentials: 'same-origin'` and `{ kennel, ziel, query?, body? }`; `kennel` always comes
+      from the shell's own path, never from the page; `body` is left out when the page sent none. At most 8 requests open and 20 per
+      minute (`zu_viele`), 30 s per run (`zeit_abgelaufen`). The answer goes to the page with status and JSON, at most 64 KB (`zu_gross`);
+      not JSON gives `antwort_ungueltig`, no network `netz`; an error status carries `fehler` from the answer (or `http_<status>`). A 401
+      while the page was loaded signed in counts as a changed sign-in, as for the Gemini token (memory of that account deleted, teardown).
+- **New route `POST /lauf`** (`/api/shell/lauf`, `anmeldung: 'pflicht'`, `nurSitzung: true`), body `{ kennel, ziel, query?, body? }`:
+  `kennel` and `ziel` in the kennel id form (400 `kennel_ungueltig`, `ziel_ungueltig`), `query` flat as above (400 `query_ungueltig`),
+  `body` JSON up to 8 KB serialized (413 `body_zu_gross`). It asks the new optional host method `shellLauf(kennelId, nutzerId, { ziel,
+  query?, body? })` (server with the project stage, core 0.3.10) and passes its status and JSON through with `cache-control: no-store`
+  (an invalid status or a throw: 502 `lauf_fehler`, over 64 KB: 502 `zu_gross`). Without the host method: 404 `nicht_verfuegbar`. The
+  server checks everything else itself (capability and targets of the shell kennel, the user's own confirmed hand, access to the target).
+  `ShellPluginRoute` now allows `anmeldung: 'pflicht'` and `nurSitzung` (structural copy of core 0.3.9).
+- New exports: `laufZieleAus`, `SHELL_LAUF_ZIELE_MAX`, `SHELL_LAUF_QUERY_MAX`, `SHELL_LAUF_WERT_MAX`, `SHELL_LAUF_BODY_MAX`,
+  `SHELL_LAUF_ANTWORT_MAX`, `SHELL_LAUF_SCHLUESSEL_RX`, `ShellRouten.laufAnfrageAus`; types `ShellLaufAnfrage`, `ShellLaufErgebnis`.
+  `SHELL_PROTOKOLL` stays 2: an older server neither names targets nor has `shellLauf`, so every run is refused or answered 404.
+
 ## 0.2.1
 
 Proposed version: **0.2.1** (patch). The message to the kennel only gains optional fields; nothing that a kennel or the server reads
