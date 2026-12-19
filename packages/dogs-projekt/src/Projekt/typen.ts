@@ -99,7 +99,7 @@ export interface ProjektBindungSicht {
     readonly gebundenVon: string;
     readonly gebundenAls: string;
     readonly lebt: boolean;
-    readonly grund: 'kennel_fehlt' | 'neu_angelegt' | 'binder_ohne_recht' | null;
+    readonly grund: 'kennel_fehlt' | 'neu_angelegt' | 'binder_ohne_recht' | 'unbekannt' | null;
 }
 
 /** Wie `ProjektSicht`. */
