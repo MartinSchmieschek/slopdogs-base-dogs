@@ -1,0 +1,17 @@
+/**
+ * =========================================================================
+ *  DOGS-PROJEKT — ein Projekt, an das Kennels gebunden sind
+ * =========================================================================
+ *
+ *   - ProjektDog: der Base-Dog. Im Lauf eines gebundenen Kennels liest und schreibt er das Projekt (Knoten, Ereignisse);
+ *     das Paket baut nur Anfrage und Text, alle Rechte rechnet der Server. Traegt `static plugin` (Plugin `projekt`).
+ *   - Plugin `projekt`: Routen `/api/projekt` fuer Anlegen, Einstellen, Binden und Loeschen (nur Browser-Sitzung).
+ */
+
+export * from './Projekt/typen';
+export * from './Projekt/anfrage';
+export * from './Projekt/pacts';
+export * from './Projekt/ansicht/text';
+export * from './Projekt/plugin/routen';
+export * from './Projekt/plugin/plugin';
+export * from './Projekt/ProjektDog';

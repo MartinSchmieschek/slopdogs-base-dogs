@@ -192,6 +192,9 @@
     },
     {
       "path": "./packages/dogs-shell/tsconfig.monorepo.json"
+    },
+    {
+      "path": "./packages/dogs-projekt/tsconfig.monorepo.json"
     }
   ]
 }
