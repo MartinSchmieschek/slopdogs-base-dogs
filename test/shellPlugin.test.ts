@@ -67,9 +67,9 @@ test('Plugin: Name shell, Version 1, an KennelShell, eine interne Seite (nur fue
     );
 });
 
-test('Faehigkeiten: dreizehn bekannte (neue am Ende), filtern verwirft Unbekanntes und Doppelte, Reihenfolge fest', () => {
-    assert.equal(SHELL_FAEHIGKEITEN.length, 13);
-    assert.deepEqual(SHELL_FAEHIGKEITEN.slice(-4), ['token:gemini', 'bewertbar', 'anmeldung', 'kennel_lauf']);
+test('Faehigkeiten: vierzehn bekannte (neue am Ende), filtern verwirft Unbekanntes und Doppelte, Reihenfolge fest', () => {
+    assert.equal(SHELL_FAEHIGKEITEN.length, 14);
+    assert.deepEqual(SHELL_FAEHIGKEITEN.slice(-5), ['token:gemini', 'bewertbar', 'anmeldung', 'kennel_lauf', 'standort_verfolgen']);
     assert.deepEqual(filtereFaehigkeiten(['anmeldung', 'camera', 'x', 'microphone', 'bewertbar', 'camera', 3]), [
         'microphone',
         'camera',
@@ -3032,6 +3032,320 @@ test('kennel_lauf (Skript): hoechstens 8 offen; parallele Anfragen werden nicht 
             laufAntworten(antworten).map((a) => `${a.anfrage}:${a.fehler}`),
             ['p8:zu_viele'],
         );
+    } finally {
+        port.close();
+    }
+});
+
+/* ------------------------------------------------------------------------------------------------------------------------
+ * standort_verfolgen (0.4.0): GPS-Spur mit eigenem Wake Lock, gedrosselt auf einen Punkt je Sekunde, jeder Start mit Tipp.
+ * ---------------------------------------------------------------------------------------------------------------------- */
+
+const SPUR = 'standort_verfolgen';
+const SPUR_KOERPER: Readonly<Record<string, string>> = {
+    'data-faehigkeiten': SPUR,
+    'data-besitz': 'fremd',
+    'data-erlaubnis': 'SchluesselSchluessel1',
+    'data-konto': KONTO_A,
+};
+
+interface SpurPunkt {
+    lat: number;
+    lon: number;
+    genauigkeit: number;
+    hoehe: number | null;
+    tempo: number | null;
+    richtung: number | null;
+    zeit: number;
+}
+type SpurNachricht = { typ: string; faehigkeit?: string; grund?: string; punkt?: SpurPunkt };
+
+/** Geolocation und Wake Lock als Attrappe: haelt die Rueckrufe der Messung fest, zaehlt Freigaben; Wake Lock wahlweise verzoegert. */
+function spurGeraet(o: { ohneWache?: boolean; wacheVerzoegert?: boolean } = {}) {
+    const messungen = new Map<number, { ok: (p: unknown) => void; fehler: (e: unknown) => void; optionen: unknown }>();
+    const geraeumt: number[] = [];
+    const sperren: StubElement[] = [];
+    const wartend: Array<() => void> = [];
+    const zaehler = { wacheAnfragen: 0, freigegeben: 0 };
+    let naechste = 1;
+    const sperre = (): StubElement => {
+        const s = new StubElement('sentinel', { release: async () => void (zaehler.freigegeben += 1) });
+        sperren.push(s);
+        return s;
+    };
+    const navigator: Record<string, unknown> = {
+        geolocation: {
+            watchPosition: (ok: (p: unknown) => void, fehler: (e: unknown) => void, optionen: unknown) => {
+                const id = naechste++;
+                messungen.set(id, { ok, fehler, optionen });
+                return id;
+            },
+            clearWatch: (id: number) => {
+                geraeumt.push(id);
+                messungen.delete(id);
+            },
+        },
+    };
+    if (!o.ohneWache)
+        navigator.wakeLock = {
+            request: () => {
+                zaehler.wacheAnfragen += 1;
+                if (!o.wacheVerzoegert) return Promise.resolve(sperre());
+                return new Promise((fertig) => wartend.push(() => fertig(sperre())));
+            },
+        };
+    const fix = (i: number, coords: Record<string, unknown> = {}) => {
+        for (const m of messungen.values())
+            m.ok({
+                coords: { latitude: 51 + i, longitude: 8, accuracy: 5, altitude: null, speed: 4.5, heading: Number.NaN, ...coords },
+                timestamp: 1000 + i,
+            });
+    };
+    const fehler = (code: number) => {
+        for (const m of messungen.values()) m.fehler({ code });
+    };
+    return { navigator, messungen, geraeumt, sperren, wartend, zaehler, fix, fehler };
+}
+
+function spurShell(geraet: ReturnType<typeof spurGeraet>, o: { speicher?: StubSpeicher; uhr?: { versatz: number } } = {}) {
+    const s = laufendeShell({ koerper: SPUR_KOERPER, speicher: o.speicher ?? kontoSpeicher(), navigator: geraet.navigator, uhr: o.uhr });
+    const port = s.verbinde();
+    const antworten = lausche(port) as SpurNachricht[];
+    const punkte = () => antworten.filter((a) => a.typ === 'shell:standort').map((a) => a.punkt as SpurPunkt);
+    const starte = async (knopf = 'Einmal') => {
+        port.postMessage({ typ: 'shell:anfrage', faehigkeit: SPUR });
+        await warte(650);
+        s.knopf(s.karte, knopf).click();
+        await warte(20);
+    };
+    return { s, port, antworten, punkte, starte };
+}
+
+test('standort_verfolgen: bekannt, Policy mit geolocation und screen-wake-lock (keine neuen Namen im Kopf)', () => {
+    assert.deepEqual(filtereFaehigkeiten([SPUR, 'x']), [SPUR]);
+    const policy = permissionsPolicy([SPUR]);
+    assert.ok(policy.includes('geolocation=(self)') && policy.includes('screen-wake-lock=(self)'), policy);
+    assert.ok(policy.includes('microphone=()') && policy.includes('camera=()'), 'sonst nichts an');
+    assert.equal(policy.split(', ').length, permissionsPolicy([]).split(', ').length, 'gleiche Liste von Namen');
+});
+
+test('standort_verfolgen (Skript): nie ohne Karte — gemerkt nur "Starten", kein Pruef-Aufruf, keine Messung vor dem Tipp; dann Ring und Stopp-Knopf', async () => {
+    const geraet = spurGeraet();
+    const speicher = kontoSpeicher(KONTO_A, { [`slopdogs.shell.v1.SchluesselSchluessel1.${SPUR}`]: '1' });
+    const { s, port, antworten } = spurShell(geraet, { speicher });
+    try {
+        port.postMessage({ typ: 'shell:anfrage', faehigkeit: SPUR });
+        await warte(30);
+        assert.equal(s.karte.hidden, false, 'gemerkt, aber Karte');
+        assert.ok(
+            s.karte.innerText.startsWith(
+                'Fremder Kennel „test“ möchte deinen Standort fortlaufend aufzeichnen (der Bildschirm bleibt dabei an). Tippen zum Starten.',
+            ),
+            s.karte.innerText,
+        );
+        assert.deepEqual(
+            s.knoepfe(s.karte).map((k) => k.textContent),
+            ['Starten', 'Nein'],
+        );
+        assert.equal(geraet.messungen.size, 0, 'keine Messung vor dem Tipp');
+        assert.equal(s.fetchAufrufe.filter((f) => f.url === '/api/shell/pruefe').length, 0, 'kein Start ohne Karte, also keine Pruefung');
+        await warte(650);
+        s.knopf(s.karte, 'Starten').click();
+        await warte(20);
+        assert.equal(geraet.messungen.size, 1);
+        // Das Objekt kommt aus dem vm-Kontext (anderes Object.prototype): als Kopie vergleichen.
+        assert.deepEqual(
+            { ...([...geraet.messungen.values()][0].optionen as object) },
+            { enableHighAccuracy: true, maximumAge: 0, timeout: 30000 },
+        );
+        assert.deepEqual(
+            antworten.map((a) => `${a.typ}:${a.faehigkeit}`),
+            [`shell:bereit:${SPUR}`],
+        );
+        assert.ok(s.griff.classList.contains('aufnahme'), 'roter Ring');
+        assert.equal(s.stopp.hidden, false, 'Stopp-Knopf');
+        assert.ok(
+            String(s.griff.getAttribute('aria-label')).includes('Standort wird aufgezeichnet'),
+            String(s.griff.getAttribute('aria-label')),
+        );
+        assert.ok(!s.griff.classList.contains('blitz'), 'kein Blitz');
+        assert.equal(geraet.zaehler.wacheAnfragen, 1, 'eigener Wake Lock');
+    } finally {
+        port.close();
+    }
+    // Ohne Gemerktes die volle Karte mit "Immer"; ohne Geolocation nicht_unterstuetzt.
+    const neu = spurShell(spurGeraet());
+    try {
+        neu.port.postMessage({ typ: 'shell:anfrage', faehigkeit: SPUR });
+        await warte(30);
+        assert.deepEqual(
+            neu.s.knoepfe(neu.s.karte).map((k) => k.textContent),
+            ['Immer für diesen Kennel', 'Einmal', 'Nein'],
+        );
+    } finally {
+        neu.port.close();
+    }
+    const ohne = spurGeraet();
+    delete ohne.navigator.geolocation;
+    const o = spurShell(ohne);
+    try {
+        o.port.postMessage({ typ: 'shell:anfrage', faehigkeit: SPUR });
+        await warte(30);
+        assert.deepEqual(
+            o.antworten.map((a) => `${a.typ}:${a.grund}`),
+            ['shell:abgelehnt:nicht_unterstuetzt'],
+        );
+    } finally {
+        o.port.close();
+    }
+});
+
+test('standort_verfolgen (Skript): hoechstens ein Punkt je Sekunde, dazwischen gilt der neueste; Felder ohne Wert sind null', async () => {
+    const geraet = spurGeraet();
+    const uhr = { versatz: 0 };
+    const { port, punkte, starte } = spurShell(geraet, { uhr });
+    try {
+        await starte();
+        geraet.fix(1, { altitude: 112.5, heading: 270 });
+        await warte(20);
+        assert.deepEqual(
+            punkte(),
+            [{ lat: 52, lon: 8, genauigkeit: 5, hoehe: 112.5, tempo: 4.5, richtung: 270, zeit: 1001 }],
+            'der erste sofort',
+        );
+        geraet.fix(2);
+        geraet.fix(3);
+        geraet.fix(4, { speed: null });
+        await warte(300);
+        assert.equal(punkte().length, 1, 'innerhalb der Sekunde nichts weiter');
+        await warte(900);
+        assert.deepEqual(
+            punkte()[1],
+            { lat: 55, lon: 8, genauigkeit: 5, hoehe: null, tempo: null, richtung: null, zeit: 1004 },
+            'nach der Sekunde nur der neueste (NaN und null werden null)',
+        );
+        assert.equal(punkte().length, 2);
+        await warte(1100);
+        assert.equal(punkte().length, 2, 'ohne neuen Fix nichts doppelt');
+        uhr.versatz += 5000;
+        geraet.fix(5);
+        await warte(20);
+        assert.equal(punkte().length, 3, 'nach einer Pause wieder sofort');
+        assert.equal(punkte()[2].zeit, 1005);
+    } finally {
+        port.close();
+    }
+});
+
+test('standort_verfolgen (Skript): Stopp-Knopf, shell:stopp und Abbau raeumen Messung, Wake Lock und Takt ab; ein zurueckgehaltener Punkt geht nie mehr raus', async () => {
+    const wege: Array<[string, (t: ReturnType<typeof spurShell>) => void]> = [
+        ['Stopp-Knopf', (t) => t.s.stopp.click()],
+        ['shell:stopp', (t) => t.port.postMessage({ typ: 'shell:stopp', faehigkeit: SPUR })],
+        ['Abbau', (t) => t.s.an({ typ: 'shell:weg', marke: MARKE })],
+    ];
+    for (const [name, stoppe] of wege) {
+        const geraet = spurGeraet();
+        const t = spurShell(geraet);
+        try {
+            await t.starte();
+            geraet.fix(1);
+            geraet.fix(2);
+            await warte(20);
+            assert.equal(t.punkte().length, 1, name);
+            stoppe(t);
+            await warte(20);
+            assert.deepEqual(geraet.geraeumt, [1], `${name}: clearWatch`);
+            assert.equal(geraet.zaehler.freigegeben, 1, `${name}: Wake Lock frei`);
+            assert.ok(!t.s.griff.classList.contains('aufnahme') && t.s.stopp.hidden, `${name}: Ring und Stopp-Knopf weg`);
+            if (name !== 'Abbau')
+                assert.deepEqual(
+                    t.antworten.filter((a) => a.typ === 'shell:beendet').map((a) => `${a.faehigkeit}:${a.grund ?? ''}`),
+                    [`${SPUR}:`],
+                    name,
+                );
+            await warte(1100);
+            assert.equal(t.punkte().length, 1, `${name}: der zurueckgehaltene Punkt bleibt aus`);
+        } finally {
+            t.port.close();
+        }
+    }
+    // Ein Wake Lock, der erst nach dem Stopp kommt, wird sofort freigegeben (er gehoert zu keinem Lauf mehr).
+    const spaet = spurGeraet({ wacheVerzoegert: true });
+    const t = spurShell(spaet);
+    try {
+        await t.starte();
+        t.s.stopp.click();
+        await warte(20);
+        spaet.wartend.splice(0).forEach((f) => f());
+        await warte(20);
+        assert.equal(spaet.zaehler.freigegeben, 1, 'spaeter Wake Lock frei');
+    } finally {
+        t.port.close();
+    }
+});
+
+test('standort_verfolgen (Skript): wieder sichtbar holt den eigenen Wake Lock neu; ohne Wake Lock laeuft die Spur trotzdem', async () => {
+    const geraet = spurGeraet();
+    const { s, port, starte } = spurShell(geraet);
+    try {
+        await starte();
+        assert.equal(geraet.zaehler.wacheAnfragen, 1);
+        s.dokument.visibilityState = 'hidden';
+        geraet.sperren[0].feuere('release');
+        for (const f of s.dokHoerer.visibilitychange ?? []) f({});
+        await warte(10);
+        assert.equal(geraet.zaehler.wacheAnfragen, 1, 'versteckt: nicht neu');
+        s.dokument.visibilityState = 'visible';
+        for (const f of s.dokHoerer.visibilitychange ?? []) f({});
+        await warte(10);
+        assert.equal(geraet.zaehler.wacheAnfragen, 2, 'sichtbar: neu geholt');
+        for (const f of s.dokHoerer.visibilitychange ?? []) f({});
+        await warte(10);
+        assert.equal(geraet.zaehler.wacheAnfragen, 2, 'gehalten: nicht doppelt');
+        s.stopp.click();
+        await warte(10);
+        assert.equal(geraet.zaehler.freigegeben, 1, 'der neue wird beim Stopp frei');
+        for (const f of s.dokHoerer.visibilitychange ?? []) f({});
+        await warte(10);
+        assert.equal(geraet.zaehler.wacheAnfragen, 2, 'nach dem Stopp kein Wake Lock mehr');
+    } finally {
+        port.close();
+    }
+    const ohne = spurGeraet({ ohneWache: true });
+    const t = spurShell(ohne);
+    try {
+        await t.starte();
+        ohne.fix(1);
+        await warte(20);
+        assert.deepEqual(
+            t.antworten.map((a) => a.typ),
+            ['shell:bereit', 'shell:standort'],
+        );
+        assert.equal(t.punkte().length, 1);
+    } finally {
+        t.port.close();
+    }
+});
+
+test('standort_verfolgen (Skript): entzogene Rechte (Code 1) beenden mit Grund; kein Fix oder Zeitablauf (2, 3) beenden nichts', async () => {
+    const geraet = spurGeraet();
+    const { s, port, antworten, starte } = spurShell(geraet);
+    try {
+        await starte();
+        geraet.fehler(2);
+        geraet.fehler(3);
+        await warte(20);
+        assert.equal(geraet.messungen.size, 1, 'Messung laeuft weiter');
+        assert.ok(s.griff.classList.contains('aufnahme'));
+        geraet.fehler(1);
+        await warte(20);
+        assert.deepEqual(geraet.geraeumt, [1]);
+        assert.equal(geraet.zaehler.freigegeben, 1);
+        assert.deepEqual(
+            antworten.map((a) => `${a.typ}:${a.grund ?? ''}`),
+            ['shell:bereit:', 'shell:beendet:nutzer_abgelehnt'],
+        );
+        assert.ok(!s.griff.classList.contains('aufnahme'));
     } finally {
         port.close();
     }

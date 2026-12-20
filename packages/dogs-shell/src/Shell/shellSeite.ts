@@ -7,7 +7,8 @@
  * Fester Code. Der Kennel bekommt die ganze Flaeche (Rahmen 100 % x 100 %, kein Rand, kein Scrollbalken der Shell); die Shell ist nur
  * ein kleiner runder Griff (oben rechts, ueber dem Kennel) mit einem Menue und einer Anfrage-Karte darunter. Griff, Menue und Karte
  * stehen im Top-Dokument und damit ueber dem Rahmen: der Kennel kann sie nicht ueberdecken, nur zwischen den beiden oberen Ecken waehlen
- * (unten verdeckte die Bildschirmtastatur den Aufnahme-Ring). Neben dem Griff steht, solange Mikrofon, Kamera oder Bildschirm laufen,
+ * (unten verdeckte die Bildschirmtastatur den Aufnahme-Ring). Neben dem Griff steht, solange Mikrofon, Kamera, Bildschirm oder eine
+ * GPS-Spur (standort_verfolgen) laufen,
  * ein roter Stopp-Knopf (`#stopp`): ein Klick beendet alle Aufnahmen, immer frei, nie unter Karte oder Menue.
  *
  * Das HTML traegt nur Daten aus dem Server (angemeldete Faehigkeiten aus einer festen Liste, Besitz, Anzeigename, Schluessel fuer
@@ -34,8 +35,16 @@
  *   Shell -> Kennel (Port):   shell:bereit { faehigkeit, ... }, shell:abgelehnt { faehigkeit, grund, detail?, bremse?, wartenSekunden?, grenze? },
  *                             (Notbremse: Wartezeit und Grenze nur im eigenen, sicheren Kennel), shell:beendet { faehigkeit, grund? },
  *                             shell:angebot { sdp }, shell:ice { ice }, shell:anmeldung { angemeldet },
- *                             shell:lauf-antwort { faehigkeit: 'kennel_lauf', anfrage, ok, status?, json?, fehler? }
+ *                             shell:lauf-antwort { faehigkeit: 'kennel_lauf', anfrage, ok, status?, json?, fehler? },
+ *                             shell:standort { faehigkeit: 'standort_verfolgen', punkt: { lat, lon, genauigkeit, hoehe, tempo, richtung, zeit } }
  *   Shell -> Kennel (window): shell:hallo-antwort { faehigkeiten, laufZiele? } + Port
+ *
+ * standort_verfolgen (0.4.0): eine GPS-Spur, z. B. einer Fahrt. Nach dem Tipp auf der Karte `shell:bereit`, dann laufend
+ * `shell:standort` mit hoechstens einem Punkt je Sekunde (STANDORT_TAKT_MS; dazwischen nur der neueste): hoehe, tempo (m/s) und richtung
+ * sind null, wenn das Geraet sie nicht kennt, zeit in ms. Ende mit `shell:stopp`, Stopp-Knopf oder "Aus" (`shell:beendet`); entzieht der
+ * Besucher die Rechte, `shell:beendet { grund: 'nutzer_abgelehnt' }`. Kein Fix (Tunnel) beendet nichts. Die Shell haelt den Bildschirm
+ * dabei selbst wach (eigener Wake Lock, nach dem Zurueckkehren neu geholt; ohne Wake Lock laeuft die Spur weiter). Gemerkt bleibt ein
+ * Tipp auf "Starten": die Faehigkeit startet nie ohne Karte.
  *
  * kennel_lauf (0.3.0): Anfrage und Antwort statt Start und Stopp. Die Seite nennt eine Anfrage-ID (^[A-Za-z0-9_-]{1,64}$), ein Ziel und
  * hoechstens Query und Body; jede Antwort (auch jede Ablehnung) kommt als shell:lauf-antwort mit derselben ID, nie als shell:abgelehnt.
@@ -72,11 +81,11 @@
  * Gemerkt starten Mikrofon, Kamera, Standort, Wach halten und das Gemini-Token mit dem Key des Besitzers ohne Karte, hoechstens
  * AUTO_PRO_MINUTE mal je Minute und Faehigkeit (darueber die Karte mit "Starten"); jeder solche Start und jede gelieferte Standort-Lesung
  * oder jedes Gemini-Token laesst den Griff kurz aufblitzen. Bildschirm, Vollbild, Datei, Zwischenablage und Benachrichtigung brauchen eine
- * Geste des Browsers: dort bleibt ein Tipp auf der Karte. Gemini mit dem eigenen Key kommt ohne Karte nur im eigenen, sicheren Kennel
- * (`eigenSicher`: bestaetigt, ohne fremde Haende), sonst jedes Mal mit Karte und nie "Immer". Der Kennel-Inhalt kommt nie an den
- * localStorage (Origin null). Jede Karte und jedes Menue nimmt 600 ms nach Erscheinen oder Umbau keinen Klick an (der Kennel bestimmt
- * das Timing), auch das Oeffnen per Griff nach einem Eckwechsel; frei sind nur "Aus", "Nein", "Widerrufen", der Stopp-Knopf und das
- * Schliessen des Menues.
+ * Geste des Browsers: dort bleibt ein Tipp auf der Karte; ebenso fuer die GPS-Spur (standort_verfolgen), die lange laeuft. Gemini mit
+ * dem eigenen Key kommt ohne Karte nur im eigenen, sicheren Kennel (`eigenSicher`: bestaetigt, ohne fremde Haende), sonst jedes Mal
+ * mit Karte und nie "Immer". Der Kennel-Inhalt kommt nie an den localStorage (Origin null). Jede Karte und jedes Menue nimmt 600 ms
+ * nach Erscheinen oder Umbau keinen Klick an (der Kennel bestimmt das Timing), auch das Oeffnen per Griff nach einem Eckwechsel; frei
+ * sind nur "Aus", "Nein", "Widerrufen", der Stopp-Knopf und das Schliessen des Menues.
  */
 
 import {
@@ -298,28 +307,39 @@ export const SHELL_SKRIPT = String.raw`(function () {
   var LAUF_OFFEN_MAX = 8;
   var LAUF_PRO_MINUTE = 20;
   var LAUF_FRIST_MS = 30000;
+  // standort_verfolgen: hoechstens ein Punkt je Takt an den Kennel; die Frist geht an watchPosition (ohne Fix laeuft die Spur weiter).
+  var VERFOLGEN = 'standort_verfolgen';
+  var STANDORT_TAKT_MS = 1000;
+  var STANDORT_FRIST_MS = 30000;
   // Browser-Faehigkeiten (der Kennel fragt sie an). Die Menue-Faehigkeiten 'bewertbar' und 'anmeldung' stehen bewusst nicht hier.
   var NAMEN = {
     microphone: 'Mikrofon', camera: 'Kamera', screen: 'Bildschirm', datei: 'Datei', zwischenablage: 'Zwischenablage',
-    benachrichtigung: 'Benachrichtigung', wachhalten: 'Wach halten', vollbild: 'Vollbild', standort: 'Standort', 'token:gemini': 'Gemini'
+    benachrichtigung: 'Benachrichtigung', wachhalten: 'Wach halten', vollbild: 'Vollbild', standort: 'Standort', 'token:gemini': 'Gemini',
+    standort_verfolgen: 'Standort verfolgen'
   };
   var AKTION = {
     microphone: 'dein Mikrofon nutzen', camera: 'deine Kamera nutzen', screen: 'deinen Bildschirm sehen', datei: 'eine Datei von dir bekommen',
     'zwischenablage:lesen': 'deine Zwischenablage lesen', 'zwischenablage:schreiben': 'in deine Zwischenablage schreiben',
     benachrichtigung: 'dir eine Benachrichtigung zeigen', wachhalten: 'den Bildschirm wach halten', vollbild: 'in den Vollbildmodus wechseln',
     standort: 'deinen Standort wissen',
+    standort_verfolgen: 'deinen Standort fortlaufend aufzeichnen (der Bildschirm bleibt dabei an)',
     kennel_lauf: 'den verknüpften Kennel mit deiner Anmeldung lesen und darin schreiben',
     // Die Dauer ist an GEMINI_TOKEN_LEBENSDAUER_KURZ_MS in dogs-gemini gekoppelt: jede Karte fuer ein Token betrifft die kurze Laufzeit
     // (die lange gibt es nur fuer den eigenen Key im eigenen, sicheren Kennel, und der kommt ohne Karte).
     'token:gemini@du': 'Gemini mit deinem Key nutzen (eine Sitzung bis 10 Minuten) - das kostet dein Kontingent',
     'token:gemini@besitzer': 'Gemini mit dem Key des Besitzers nutzen (eine Sitzung bis 10 Minuten)'
   };
-  var ANZEIGE = { microphone: 'Mikrofon aktiv', camera: 'Kamera aktiv', screen: 'Bildschirm wird geteilt', wachhalten: 'Wach halten aktiv', vollbild: 'Vollbild' };
+  var ANZEIGE = {
+    microphone: 'Mikrofon aktiv', camera: 'Kamera aktiv', screen: 'Bildschirm wird geteilt', wachhalten: 'Wach halten aktiv', vollbild: 'Vollbild',
+    standort_verfolgen: 'Standort wird aufgezeichnet'
+  };
   // Kurzer Text am Griff, wenn etwas ohne Karte gestartet oder geliefert wurde (der Griff blitzt dazu auf).
   var BLITZ = { microphone: 'Mikrofon gestartet', camera: 'Kamera gestartet', wachhalten: 'Wach halten gestartet', standort: 'Standort gelesen', 'token:gemini': 'Gemini-Token geholt', kennel_lauf: 'Verknüpfter Kennel gelaufen' };
   var MEDIEN = { microphone: 1, camera: 1, screen: 1 };
-  var AUFNAHMEN = ['microphone', 'camera', 'screen'];
+  // Laufende Aufnahmen: roter Ring am Griff, der Stopp-Knopf beendet sie alle. Die GPS-Spur zaehlt dazu.
+  var AUFNAHMEN = ['microphone', 'camera', 'screen', 'standort_verfolgen'];
   // Gemerkt starten diese ohne Karte (der Browser braucht keine Geste); alle anderen brauchen einen Tipp auf der Karte.
+  // standort_verfolgen bewusst nicht: eine Spur laeuft lange und im Hintergrund der Fahrt, jeder Start ist ein Tipp auf "Starten".
   var OHNE_GESTE = { microphone: 1, camera: 1, standort: 1, wachhalten: 1, 'token:gemini': 1 };
   var $ = function (id) { return document.getElementById(id); };
   var rahmen = $('rahmen');
@@ -1073,6 +1093,70 @@ export const SHELL_SKRIPT = String.raw`(function () {
       }, function (e) { nein({ grund: e.code === 1 ? 'nutzer_abgelehnt' : 'fehler', name: 'GeolocationPositionError ' + e.code }); });
     });
   }
+  // standort_verfolgen: eine GPS-Spur (Fahrt) statt einer Lesung. Der Kennel bekommt hoechstens einen Punkt je STANDORT_TAKT_MS als
+  // shell:standort; dazwischen gilt nur der neueste. Nur entzogene Rechte (Code 1) beenden die Spur; kein Fix (Tunnel, Frist) nicht,
+  // watchPosition misst weiter. Aktiv ist sie sofort mit dem Tipp (Ring, Stopp-Knopf und Abbau greifen schon vor dem ersten Fix).
+  // Den Bildschirm haelt sie selbst wach, mit eigenem Wake Lock (nicht dem von 'wachhalten'), nach bestem Vermoegen: ohne Wake Lock
+  // laeuft die Spur weiter. Jeder Lauf ist ein eigenes Objekt (z.spur); was zu einem beendeten Lauf zurueckkommt, wird verworfen.
+  function zahlOderNull(wert) { return typeof wert === 'number' && isFinite(wert) ? wert : null; }
+  function spurPunkt(p) {
+    var c = p.coords;
+    return {
+      lat: c.latitude, lon: c.longitude, genauigkeit: c.accuracy,
+      hoehe: zahlOderNull(c.altitude), tempo: zahlOderNull(c.speed), richtung: zahlOderNull(c.heading), zeit: p.timestamp
+    };
+  }
+  function spurWache(z, spur) {
+    if (!navigator.wakeLock || document.visibilityState !== 'visible') return;
+    navigator.wakeLock.request('screen').then(function (s) {
+      if (z.spur !== spur || z.wache) { s.release().catch(function () {}); return; }
+      z.wache = s;
+      s.addEventListener('release', function () {
+        if (z.wache !== s) return;
+        z.wache = null;
+        if (z.spur === spur && document.visibilityState === 'visible') spurWache(z, spur);
+      });
+    }).catch(function () {});
+  }
+  function verfolgen(f) {
+    var z = zustand[f];
+    var spur = { id: null, uhr: null, neuester: null, zuletzt: 0 };
+    function abgeben() {
+      spur.uhr = null;
+      if (z.spur !== spur || !spur.neuester) return;
+      spur.zuletzt = Date.now();
+      sende({ typ: 'shell:standort', faehigkeit: f, punkt: spur.neuester });
+      spur.neuester = null;
+    }
+    z.spur = spur;
+    z.aktiv = true;
+    z.stopp = function () {
+      z.spur = null;
+      if (spur.id !== null) navigator.geolocation.clearWatch(spur.id);
+      clearTimeout(spur.uhr);
+      spur.uhr = null; spur.neuester = null;
+      var wache = z.wache;
+      z.wache = null;
+      if (wache) wache.release().catch(function () {});
+    };
+    aktualisiere(f);
+    sende({ typ: 'shell:bereit', faehigkeit: f });
+    var id = navigator.geolocation.watchPosition(function (p) {
+      if (z.spur !== spur) return;
+      spur.neuester = spurPunkt(p);
+      if (spur.uhr) return;
+      var warten = STANDORT_TAKT_MS - (Date.now() - spur.zuletzt);
+      if (warten <= 0) abgeben(); else spur.uhr = setTimeout(abgeben, warten);
+    }, function (e) {
+      if (z.spur === spur && e && e.code === 1) stoppe(f, 'nutzer_abgelehnt');
+    }, { enableHighAccuracy: true, maximumAge: 0, timeout: STANDORT_FRIST_MS });
+    if (z.spur === spur) spur.id = id; else navigator.geolocation.clearWatch(id);
+    spurWache(z, spur);
+  }
+  document.addEventListener('visibilitychange', function () {
+    var z = zustand[VERFOLGEN];
+    if (z && z.aktiv && z.spur && !z.wache && document.visibilityState === 'visible') spurWache(z, z.spur);
+  });
 
   // Startet eine angefragte Faehigkeit. Aufgerufen aus dem Klick auf die Karte (Geste) oder, gemerkt und ohne Geste, direkt.
   function starte(f, auto) {
@@ -1085,6 +1169,7 @@ export const SHELL_SKRIPT = String.raw`(function () {
     if (f === 'zwischenablage') { einmalig(f, zwischenablage(f)); return; }
     if (f === 'benachrichtigung') { einmalig(f, benachrichtigen(f)); return; }
     if (f === 'standort') { einmalig(f, standort()); return; }
+    if (f === VERFOLGEN) { verfolgen(f); return; }
     if (f === 'token:gemini') { einmalig(f, tokenHolen(auto)); return; }
     if (f === 'wachhalten') { wachhalten(f, auto).catch(function (err) { ruhe(f); ablehnen(f, grundVon(err), err && err.name); }); return; }
     if (f === 'vollbild') { vollbild(f).catch(function (err) { ruhe(f); ablehnen(f, err && err.grund ? err.grund : grundVon(err), err && err.name); }); }
@@ -1115,7 +1200,7 @@ export const SHELL_SKRIPT = String.raw`(function () {
     if (f === 'zwischenablage') return !!navigator.clipboard;
     if (f === 'wachhalten') return !!navigator.wakeLock;
     if (f === 'vollbild') return !!(buehne.requestFullscreen || buehne.webkitRequestFullscreen);
-    if (f === 'standort') return !!navigator.geolocation;
+    if (f === 'standort' || f === VERFOLGEN) return !!navigator.geolocation;
     return true;
   }
   // 'anmeldung': angemeldet sofort bereit (nur ja, nie wer), sonst die Anmelde-Karte. 'bewertbar' lebt nur im Menue.

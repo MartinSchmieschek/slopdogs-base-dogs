@@ -7,6 +7,8 @@
  * `kennel_lauf` (0.3.0) ist ebenfalls keine Browser-Funktion: die Seite laesst die Shell einen der Ziel-Kennels laufen, die der Server
  * beim Seitenbau nennt (`ShellKennelInfo.laufZiele`, Spalte `shellLaufZiele` des Shell-Kennels, nur der Besitzer setzt sie), mit der
  * Sitzung des Besuchers ueber `POST /api/shell/lauf`.
+ * `standort_verfolgen` (0.4.0) zeichnet eine Fahrt als GPS-Spur auf: ein Strom von Punkten (`shell:standort`) statt einer Lesung; die
+ * Shell haelt dabei den Bildschirm selbst wach. Jeder Start braucht einen Tipp, auch gemerkt.
  */
 export const SHELL_FAEHIGKEITEN = [
     'microphone',
@@ -22,6 +24,7 @@ export const SHELL_FAEHIGKEITEN = [
     'bewertbar',
     'anmeldung',
     'kennel_lauf',
+    'standort_verfolgen',
 ] as const;
 
 export type ShellFaehigkeit = (typeof SHELL_FAEHIGKEITEN)[number];
@@ -68,6 +71,7 @@ const POLICY: Readonly<Record<ShellFaehigkeit, readonly string[]>> = {
     bewertbar: [],
     anmeldung: [],
     kennel_lauf: [],
+    standort_verfolgen: ['geolocation', 'screen-wake-lock'],
 };
 const ALLE_POLICY = [...new Set(Object.values(POLICY).flat())];
 /** Weitere maechtige Browser-Funktionen: die Shell-Seite braucht keine, also fest aus (leere Liste), nie angemeldet. */

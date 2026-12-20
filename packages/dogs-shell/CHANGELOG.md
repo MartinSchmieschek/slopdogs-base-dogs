@@ -1,5 +1,31 @@
 # @martinschmieschek/slopdogs-dogs-shell
 
+## 0.4.0
+
+### Minor Changes
+
+- **New capability `standort_verfolgen`: the page records a GPS track (for example a Onewheel ride).** It is the last entry of
+  `SHELL_FAEHIGKEITEN`; `Permissions-Policy` turns on `geolocation` and `screen-wake-lock` for it (the header lists no new names).
+    - **One tap per track.** The card says "… möchte deinen Standort fortlaufend aufzeichnen (der Bildschirm bleibt dabei an)."
+      "Immer für diesen Kennel" remembers the permission like every other, but the capability is not one that starts without a card:
+      a remembered permission only shortens the card to "Starten" and "Nein". The shell never asks `/api/shell/pruefe` for it.
+    - **Protocol.** After the tap `shell:bereit { faehigkeit: 'standort_verfolgen' }`, then the new outgoing message
+      `shell:standort { faehigkeit: 'standort_verfolgen', punkt: { lat, lon, genauigkeit, hoehe, tempo, richtung, zeit } }`.
+      `hoehe`, `tempo` (m/s) and `richtung` are `null` unless the device gives a finite number (heading is `NaN` when standing);
+      `zeit` is the timestamp of the fix in ms. The shell uses `watchPosition` with `enableHighAccuracy: true, maximumAge: 0` and a 30 s
+      timeout and sends at most one point per second (`STANDORT_TAKT_MS`); between two sends only the newest point is kept.
+    - **End.** `shell:stopp`, the red stop button, "Aus" in the menu or the teardown end the track with `shell:beendet` (watch cleared,
+      wake lock released, pending point and timer dropped). Revoked location rights (error code 1) end it with
+      `grund: 'nutzer_abgelehnt'`; no fix (code 2) or a timeout (code 3) ends nothing, the watch keeps measuring. The track is active
+      with the tap, so a browser prompt denied on the first start also arrives as `shell:bereit` followed by that `shell:beendet`
+      (never as `shell:abgelehnt`).
+    - **Recording ring.** The track counts as a recording: red ring and dot at the handle, the stop button, the label
+      "Standort wird aufgezeichnet". The handle does not flash per point.
+    - **Screen kept awake.** The capability holds its own wake lock (not the one of `wachhalten`) and requests it again when the page
+      becomes visible while the track runs. It is best effort: without `navigator.wakeLock` or when the request fails the track still runs.
+      A lock that arrives after the track ended is released at once.
+  `SHELL_PROTOKOLL` stays 2: an older server rejects the name `standort_verfolgen` in `shellFaehigkeiten`, so no page gets it.
+
 ## 0.3.0
 
 ### Minor Changes
