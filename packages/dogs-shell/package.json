@@ -1,6 +1,6 @@
 {
   "name": "@martinschmieschek/slopdogs-dogs-shell",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Kennel-Shell: legt sich serverseitig um das HTML eines Kennels mit angemeldeten Faehigkeiten (sandboxed srcdoc) und reicht ihm Geraete, Token und Bewertung nur per Klick im Top-Dokument (Plugin `shell`)",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
