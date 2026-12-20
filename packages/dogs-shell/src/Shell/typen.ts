@@ -38,11 +38,34 @@ export interface ShellStartPruefung {
  */
 export type ShellStartUrteil = 'ok' | 'konto_gewechselt' | 'karte_noetig';
 
+/**
+ * Was die Seite die Shell an einem Ziel-Kennel laufen laesst (`kennel_lauf`, Route `POST /api/shell/lauf`): das Ziel aus `laufZiele`,
+ * dazu hoechstens eine flache Query (Strings) und ein JSON-Body. Fehlt `body`, gibt es keinen (der Server rechnet `anfrageBody` daraus).
+ */
+export interface ShellLaufAnfrage {
+    readonly ziel: string;
+    readonly query?: Readonly<Record<string, string>>;
+    readonly body?: unknown;
+}
+
+/** Antwort des Hosts auf einen Lauf: Status und JSON (das Lead-Ergebnis des Ziels oder ein Fehlerobjekt), unveraendert an die Seite. */
+export interface ShellLaufErgebnis {
+    readonly status: number;
+    readonly json: unknown;
+}
+
 /** Wie `IPluginHost`, nur was die Shell nutzt. `shellKennel` ist neu (Server mit Feld `shellFaehigkeiten`); fehlt es, gilt jeder Kennel als nicht angemeldet. */
 export interface ShellPluginHost {
     shellKennel?(kennelId: string, nutzerId: string | null): Promise<ShellKennelInfo | null>;
     /** Frisch gerechnet (nie aus einem Merk-Speicher). Fehlt (aelterer Server) oder wirft: ein Start ohne Karte gilt als `karte_noetig`. */
     shellStartPruefen?(kennelId: string, nutzerId: string | null, pruefung: ShellStartPruefung): Promise<ShellStartUrteil>;
+    /**
+     * Laesst den Ziel-Kennel `anfrage.ziel` mit der Sitzung von `nutzerId` laufen, im Auftrag des Shell-Kennels `kennelId` (Weg `shell`).
+     * Nur Server mit der Projekt-Stufe (core 0.3.10, slopdogs-server 0.13.0). Der Server prueft alles selbst: `kennel_lauf` in den
+     * Faehigkeiten des Shell-Kennels, `ziel` in dessen `shellLaufZiele`, eigene, bestaetigte Hand des Nutzers am Shell-Kennel, Zugriff
+     * auf das Ziel, Lauf-Grenzen; die Antwort ist das Lead-Ergebnis des Ziels (gekappt). Fehlt die Methode, antwortet `/lauf` mit 404.
+     */
+    shellLauf?(kennelId: string, nutzerId: string, anfrage: ShellLaufAnfrage): Promise<ShellLaufErgebnis>;
 }
 
 /** Wie `PluginAnfrage`, nur die genutzten Felder. */
@@ -74,7 +97,9 @@ export interface ShellPluginAntwort {
 export interface ShellPluginRoute {
     readonly methode: 'GET' | 'POST';
     readonly pfad: string;
-    readonly anmeldung: 'frei';
+    readonly anmeldung: 'pflicht' | 'frei';
+    /** core 0.3.9: nur die Browser-Sitzung, kein Bearer-/Personal-Token (der Server antwortet sonst 403); Same-Origin-Schutz. */
+    readonly nurSitzung?: boolean;
     behandle(anfrage: ShellPluginAnfrage): Promise<ShellPluginAntwort>;
 }
 

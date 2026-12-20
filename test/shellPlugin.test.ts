@@ -24,6 +24,7 @@ import {
     ShellRouten,
     maskiereAttribut,
     filtereFaehigkeiten,
+    laufZieleAus,
     permissionsPolicy,
     kopfAusKennel,
     kopfHtml,
@@ -56,19 +57,19 @@ const anfrage = (kennelId: string, srcdoc = '<p>kennel</p>') =>
         signal: new AbortController().signal,
     }) as never;
 
-test('Plugin: Name shell, Version 1, an KennelShell, eine interne Seite (nur fuer den Server) und Skript und Stil, alle frei (nichts unter /api/shell/k)', () => {
+test('Plugin: Name shell, Version 1, an KennelShell, eine interne Seite (nur fuer den Server), Skript und Stil frei; /lauf nur mit Sitzung (nichts unter /api/shell/k)', () => {
     assert.equal((KennelShell as unknown as { plugin: unknown }).plugin, SHELL_PLUGIN);
     assert.equal(SHELL_PLUGIN_NAME, 'shell');
     const instanz = SHELL_PLUGIN.erzeuge({ basis: () => 'https://x' } as never);
     assert.deepEqual(
-        instanz.routen?.map((r) => `${r.methode} ${r.pfad} ${r.anmeldung}`),
-        ['POST /intern/seite/:kennelId frei', 'GET /skript frei', 'GET /stil frei', 'POST /pruefe frei'],
+        instanz.routen?.map((r) => `${r.methode} ${r.pfad} ${r.anmeldung}${r.nurSitzung ? ' nurSitzung' : ''}`),
+        ['POST /intern/seite/:kennelId frei', 'GET /skript frei', 'GET /stil frei', 'POST /pruefe frei', 'POST /lauf pflicht nurSitzung'],
     );
 });
 
-test('Faehigkeiten: zwoelf bekannte (neue am Ende), filtern verwirft Unbekanntes und Doppelte, Reihenfolge fest', () => {
-    assert.equal(SHELL_FAEHIGKEITEN.length, 12);
-    assert.deepEqual(SHELL_FAEHIGKEITEN.slice(-3), ['token:gemini', 'bewertbar', 'anmeldung']);
+test('Faehigkeiten: dreizehn bekannte (neue am Ende), filtern verwirft Unbekanntes und Doppelte, Reihenfolge fest', () => {
+    assert.equal(SHELL_FAEHIGKEITEN.length, 13);
+    assert.deepEqual(SHELL_FAEHIGKEITEN.slice(-4), ['token:gemini', 'bewertbar', 'anmeldung', 'kennel_lauf']);
     assert.deepEqual(filtereFaehigkeiten(['anmeldung', 'camera', 'x', 'microphone', 'bewertbar', 'camera', 3]), [
         'microphone',
         'camera',
@@ -235,6 +236,7 @@ test('Shell-Seite (D3): jede Einsetzung in shellHtml und kopfHtml ist eine bekan
         "info.eigenSicher === true ? '1' : '0'",
         "info.bewerten === 'ja' || info.bewerten === 'nein' ? info.bewerten : 'anmelden'",
         "info.favorit === true ? '1' : info.favorit === false ? '0' : ''",
+        "esc(laufZieleAus(info.faehigkeiten, info.laufZiele).join(','))",
         'SHELL_PROTOKOLL',
         'SHELL_RAHMEN_SANDBOX',
         'SHELL_RAHMEN_ALLOW',
@@ -2625,4 +2627,412 @@ test('Notbremse in fremden (oder nicht sicheren) Kennels: nur `bremse`, ohne Gre
 test('Shell-Skript enthaelt keinen Weg zur Entriegeln-Route', () => {
     assert.equal(SHELL_SKRIPT.includes('entriegeln'), false);
     assert.equal(SHELL_SKRIPT.includes('/api/gemini/notbremse'), false);
+});
+
+/* ------------------------------------------------------------------------------------------------------------------------
+ * dogs-shell 0.3.0: Faehigkeit `kennel_lauf` — Route /lauf (Vertrag mit dem Server: host.shellLauf), Startliste in der Seite und der
+ * Zweig im Skript (Anfrage -> Antwort mit ID, Ziel nur aus der Startliste, eine Karte beim ersten Mal). Das Skript laeuft im Geruest
+ * oben (node:vm) mit dem echten Quelltext: "nie ein fetch fuer ein fremdes Ziel" ist am Verhalten geprueft, nicht an einer Hilfsfunktion.
+ * ---------------------------------------------------------------------------------------------------------------------- */
+
+type LaufAufruf = { kennel: string; nutzerId: string; anfrage: unknown };
+const laufRoute = (host: Partial<ShellPluginHost>) => new ShellRouten(host as ShellPluginHost).liste().find((r) => r.pfad === '/lauf')!;
+const laufAnfrageAn = (body: unknown, nutzerId: string | null = 'alice') => ({ params: {}, query: {}, body, nutzerId }) as never;
+
+test('kennel_lauf: keine Browser-Funktion (Policy unveraendert), Startliste nur mit kennel_lauf, nur IDs in Form, ohne Doppelte, hoechstens 10', () => {
+    assert.equal(permissionsPolicy(['kennel_lauf']), permissionsPolicy([]));
+    assert.deepEqual(laufZieleAus(['kennel_lauf'], ['ziel-a', '../x', 'ziel-a', 'b.c', 7, '', 'a b']), ['ziel-a', 'b.c']);
+    assert.deepEqual(laufZieleAus(['microphone'], ['ziel-a']), [], 'ohne kennel_lauf keine Ziele');
+    assert.deepEqual(laufZieleAus(['kennel_lauf'], undefined), []);
+    const viele = Array.from({ length: 15 }, (_, i) => `z${i}`);
+    assert.deepEqual(laufZieleAus(['kennel_lauf'], viele), viele.slice(0, 10));
+});
+
+test('kennel_lauf: die Seite des Servers traegt die Startliste (data-lauf-ziele), nur mit kennel_lauf und nur in Form', async () => {
+    const mit = await route({
+        faehigkeiten: ['microphone', 'kennel_lauf'],
+        besitz: 'eigen',
+        laufZiele: ['ziel-a', '"><x>', 'ziel-b'],
+    }).behandle(anfrage('k1'));
+    const html = String((mit as { seite?: { inhalt: string } }).seite?.inhalt);
+    assert.ok(html.includes('data-faehigkeiten="microphone,kennel_lauf"'), html.slice(0, 400));
+    assert.ok(html.includes('data-lauf-ziele="ziel-a,ziel-b"'));
+    assert.ok(!html.includes('<x>'));
+    const ohne = await route({ faehigkeiten: ['microphone'], besitz: 'eigen', laufZiele: ['ziel-a'] }).behandle(anfrage('k1'));
+    assert.ok(String((ohne as { seite?: { inhalt: string } }).seite?.inhalt).includes('data-lauf-ziele=""'), 'ohne kennel_lauf leer');
+    const nurLauf = await route({ faehigkeiten: ['kennel_lauf'], besitz: 'eigen', laufZiele: ['ziel-a'] }).behandle(anfrage('k1'));
+    assert.equal(nurLauf.status, 200, 'nur kennel_lauf ist eine Faehigkeit: die Shell kommt');
+});
+
+test('Route /lauf: ohne host.shellLauf 404; ohne Nutzer 401; Kennel, Ziel, Query und Body in Form (400/413), bevor der Host gefragt wird', async () => {
+    assert.deepEqual((await laufRoute({}).behandle(laufAnfrageAn({ kennel: 'k', ziel: 'z' }))).json, { fehler: 'nicht_verfuegbar' });
+    assert.equal((await laufRoute({}).behandle(laufAnfrageAn({ kennel: 'k', ziel: 'z' }))).status, 404);
+    const aufrufe: LaufAufruf[] = [];
+    const r = laufRoute({
+        shellLauf: async (kennel, nutzerId, anfrage) => {
+            aufrufe.push({ kennel, nutzerId, anfrage });
+            return { status: 200, json: { projekt: 'p', ok: true, text: 'Überblick' } };
+        },
+    });
+    const faelle: Array<[unknown, number, string]> = [
+        [{ kennel: 'k', ziel: 'z' }, 401, 'anmeldung_noetig'],
+        [null, 400, 'body_ungueltig'],
+        [[1], 400, 'body_ungueltig'],
+        [{ ziel: 'z' }, 400, 'kennel_ungueltig'],
+        [{ kennel: '../k', ziel: 'z' }, 400, 'kennel_ungueltig'],
+        [{ kennel: 'k' }, 400, 'ziel_ungueltig'],
+        [{ kennel: 'k', ziel: '/k/z' }, 400, 'ziel_ungueltig'],
+        [{ kennel: 'k', ziel: 'z', query: [] }, 400, 'query_ungueltig'],
+        [{ kennel: 'k', ziel: 'z', query: 'ansicht=ueberblick' }, 400, 'query_ungueltig'],
+        [{ kennel: 'k', ziel: 'z', query: { knoten: 3 } }, 400, 'query_ungueltig'],
+        [{ kennel: 'k', ziel: 'z', query: { tief: { a: 'b' } } }, 400, 'query_ungueltig'],
+        [{ kennel: 'k', ziel: 'z', query: { 'a b': 'x' } }, 400, 'query_ungueltig'],
+        [{ kennel: 'k', ziel: 'z', query: { text: 'x'.repeat(501) } }, 400, 'query_ungueltig'],
+        [
+            { kennel: 'k', ziel: 'z', query: Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`q${i}`, 'x'])) },
+            400,
+            'query_ungueltig',
+        ],
+        [{ kennel: 'k', ziel: 'z', body: { text: 'x'.repeat(8 * 1024) } }, 413, 'body_zu_gross'],
+        // 8 KB in Bytes, nicht in Zeichen: 3000 x "€" sind 9000 Bytes
+        [{ kennel: 'k', ziel: 'z', body: { text: '€'.repeat(3000) } }, 413, 'body_zu_gross'],
+    ];
+    for (const [body, status, fehler] of faelle) {
+        const a = await r.behandle(laufAnfrageAn(body, status === 401 ? null : 'alice'));
+        assert.equal(a.status, status, JSON.stringify(body).slice(0, 80));
+        assert.deepEqual(a.json, { fehler });
+        assert.equal(a.kopf?.['cache-control'], 'no-store');
+    }
+    assert.equal(aufrufe.length, 0, 'kein ungueltiger Aufruf erreicht den Host');
+    const grenze = { kennel: 'k', ziel: 'z', query: Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`q${i}`, 'x'.repeat(500)])) };
+    assert.equal((await r.behandle(laufAnfrageAn(grenze))).status, 200, '20 Schluessel zu 500 Zeichen gehen');
+});
+
+test('Route /lauf: der Host bekommt genau Kennel, Nutzer und { ziel, query?, body? }; seine Antwort geht unveraendert zurueck (no-store)', async () => {
+    const aufrufe: LaufAufruf[] = [];
+    let antwort: unknown = { status: 200, json: { projekt: 'p', ok: true, text: 'Überblick' } };
+    const r = laufRoute({
+        shellLauf: async (kennel, nutzerId, anfrage) => {
+            aufrufe.push({ kennel, nutzerId, anfrage });
+            if (antwort instanceof Error) throw antwort;
+            return antwort as never;
+        },
+    });
+    const voll = await r.behandle(
+        laufAnfrageAn({
+            kennel: 'shell-k',
+            ziel: 'ziel-a',
+            query: { ansicht: 'wartet', auf: 'mensch' },
+            body: { op: 'anlegen', titel: 'T' },
+            mehr: 1,
+        }),
+    );
+    assert.equal(voll.status, 200);
+    assert.deepEqual(voll.json, { projekt: 'p', ok: true, text: 'Überblick' });
+    assert.equal(voll.kopf?.['cache-control'], 'no-store');
+    await r.behandle(laufAnfrageAn({ kennel: 'shell-k', ziel: 'ziel-a' }));
+    await r.behandle(laufAnfrageAn({ kennel: 'shell-k', ziel: 'ziel-a', body: null, query: null }));
+    assert.deepEqual(aufrufe, [
+        {
+            kennel: 'shell-k',
+            nutzerId: 'alice',
+            anfrage: { ziel: 'ziel-a', query: { ansicht: 'wartet', auf: 'mensch' }, body: { op: 'anlegen', titel: 'T' } },
+        },
+        { kennel: 'shell-k', nutzerId: 'alice', anfrage: { ziel: 'ziel-a' } },
+        { kennel: 'shell-k', nutzerId: 'alice', anfrage: { ziel: 'ziel-a', body: null } },
+    ]);
+    assert.ok(!('body' in (aufrufe[1].anfrage as object)), 'ohne Body kein Feld body (der Server leitet anfrageBody daraus ab)');
+    antwort = { status: 409, json: { projekt: 'p', ok: false, fehler: 'konflikt', aktuell: { ver: 3 } } };
+    const konflikt = await r.behandle(laufAnfrageAn({ kennel: 'shell-k', ziel: 'ziel-a', body: { op: 'aendern' } }));
+    assert.equal(konflikt.status, 409);
+    assert.deepEqual(konflikt.json, { projekt: 'p', ok: false, fehler: 'konflikt', aktuell: { ver: 3 } });
+    for (const [wert, status, fehler] of [
+        [new Error('DB weg'), 502, 'lauf_fehler'],
+        [{ status: 42, json: {} }, 502, 'lauf_fehler'],
+        [{ status: 200, json: { text: 'x'.repeat(64 * 1024) } }, 502, 'zu_gross'],
+    ] as Array<[unknown, number, string]>) {
+        antwort = wert;
+        const a = await r.behandle(laufAnfrageAn({ kennel: 'shell-k', ziel: 'ziel-a' }));
+        assert.equal(a.status, status);
+        assert.deepEqual(a.json, { fehler });
+    }
+});
+
+/** Shell mit kennel_lauf, angemeldet, Ziele ziel-a und ziel-b, Pfad /k/shell-k. */
+const LAUF_KOERPER: Readonly<Record<string, string>> = {
+    'data-faehigkeiten': 'kennel_lauf',
+    'data-besitz': 'eigen',
+    'data-angemeldet': '1',
+    'data-lauf-ziele': 'ziel-a,ziel-b',
+    'data-erlaubnis': 'SchluesselSchluessel1',
+    'data-konto': KONTO_A,
+    'data-name': 'SlopBot',
+};
+type LaufNachricht = { typ: string; faehigkeit?: string; anfrage?: string; ok?: boolean; status?: number; json?: unknown; fehler?: string };
+const laufAntworten = (liste: unknown[]): LaufNachricht[] => (liste as LaufNachricht[]).filter((n) => n.typ === 'shell:lauf-antwort');
+const laufOk =
+    (json: unknown = { projekt: 'p', ok: true, text: 'Stand' }, status = 200) =>
+    async () => ({
+        ok: status >= 200 && status < 300,
+        status,
+        text: async () => (typeof json === 'string' ? json : JSON.stringify(json)),
+    });
+const laufFrage = (port: MessagePort, anfrage: string, optionen: Record<string, unknown> = {}): void =>
+    port.postMessage({ typ: 'shell:anfrage', faehigkeit: 'kennel_lauf', optionen: { anfrage, ziel: 'ziel-a', ...optionen } });
+const laufAufrufe = (s: ReturnType<typeof laufendeShell>) => s.fetchAufrufe.filter((f) => f.url === '/api/shell/lauf');
+
+test('kennel_lauf (Skript): hallo-antwort nennt die Startliste (nur mit kennel_lauf); ohne kennel_lauf keine', () => {
+    const s = laufendeShell({ koerper: { ...LAUF_KOERPER, 'data-lauf-ziele': 'ziel-a,../x,ziel-b,ziel-a' }, speicher: kontoSpeicher() });
+    s.verbinde().close();
+    const hallo = s.gesendet[0].nachricht as { faehigkeiten?: string[]; laufZiele?: string[] };
+    // Objekte aus dem Geruest (anderes Realm): als Kopie vergleichen
+    assert.deepEqual([...(hallo.faehigkeiten ?? [])], ['kennel_lauf']);
+    assert.deepEqual([...(hallo.laufZiele ?? [])], ['ziel-a', 'ziel-b']);
+    const ohne = laufendeShell({ koerper: { ...LAUF_KOERPER, 'data-faehigkeiten': 'microphone' }, speicher: kontoSpeicher() });
+    ohne.verbinde().close();
+    assert.ok(!('laufZiele' in (ohne.gesendet[0].nachricht as object)));
+});
+
+test('kennel_lauf (Skript): Ziel ausserhalb der Startliste, nicht angemeldet, ohne kennel_lauf, Form falsch → Ablehnung mit ID, nie ein fetch, nie eine Karte', async () => {
+    const faelle: Array<{ koerper?: Record<string, string>; optionen: Record<string, unknown>; fehler: string; anfrage?: string | null }> =
+        [
+            { optionen: { ziel: 'ziel-c' }, fehler: 'ziel_nicht_erlaubt' },
+            { optionen: { ziel: 'shell-k' }, fehler: 'ziel_nicht_erlaubt' },
+            { optionen: { ziel: ['ziel-a'] }, fehler: 'ziel_nicht_erlaubt' },
+            { optionen: { ziel: undefined }, fehler: 'ziel_nicht_erlaubt' },
+            { koerper: { ...LAUF_KOERPER, 'data-lauf-ziele': '' }, optionen: {}, fehler: 'ziel_nicht_erlaubt' },
+            { koerper: { ...LAUF_KOERPER, 'data-angemeldet': '0' }, optionen: {}, fehler: 'anmeldung_noetig' },
+            { koerper: { ...LAUF_KOERPER, 'data-faehigkeiten': 'microphone' }, optionen: {}, fehler: 'nicht_angemeldet' },
+            { optionen: { query: { knoten: 3 } }, fehler: 'query_ungueltig' },
+            { optionen: { query: ['a'] }, fehler: 'query_ungueltig' },
+            { optionen: { body: { text: 'x'.repeat(8 * 1024) } }, fehler: 'zu_gross' },
+            { optionen: { anfrage: 'a b' }, fehler: 'anfrage_ungueltig', anfrage: null },
+        ];
+    for (const f of faelle) {
+        const s = laufendeShell({ koerper: f.koerper ?? LAUF_KOERPER, speicher: kontoSpeicher(), fetch: laufOk() });
+        const port = s.verbinde();
+        const antworten = lausche(port);
+        try {
+            port.postMessage({
+                typ: 'shell:anfrage',
+                faehigkeit: 'kennel_lauf',
+                optionen: { anfrage: 'l1', ziel: 'ziel-a', ...f.optionen },
+            });
+            await warte(20);
+            const a = laufAntworten(antworten);
+            assert.equal(a.length, 1, JSON.stringify(f));
+            assert.equal(a[0].fehler, f.fehler, JSON.stringify(f));
+            assert.equal(a[0].ok, false);
+            if (f.anfrage === null) assert.ok(!('anfrage' in a[0]));
+            else assert.equal(a[0].anfrage, 'l1');
+            assert.ok(!antworten.some((n) => n.typ === 'shell:abgelehnt'), 'nie shell:abgelehnt (ohne ID)');
+            assert.equal(s.fetchAufrufe.length, 0, 'kein fetch: ' + JSON.stringify(f));
+            assert.equal(s.karte.hidden, true, 'keine Karte');
+        } finally {
+            port.close();
+        }
+    }
+});
+
+test('kennel_lauf (Skript): erste Anfragen teilen eine Karte; "Einmal" schickt beide (Kennel aus dem eigenen Pfad), danach ohne Karte; Antworten mit ID', async () => {
+    const s = laufendeShell({
+        koerper: LAUF_KOERPER,
+        speicher: kontoSpeicher(),
+        ort: { pathname: '/k/shell-k', search: '' },
+        fetch: laufOk(),
+    });
+    const port = s.verbinde();
+    const antworten = lausche(port);
+    try {
+        laufFrage(port, 'l1', { query: { ansicht: 'ueberblick' }, kennel: 'fremd-k' });
+        laufFrage(port, 'l2', { ziel: 'ziel-b', body: { op: 'anlegen', art: 'frage', titel: 'Warum?' } });
+        await warte(30);
+        assert.equal(s.karte.hidden, false);
+        assert.ok(
+            s.karte.innerText.includes(
+                'Dein Kennel „SlopBot“ möchte den verknüpften Kennel mit deiner Anmeldung lesen und darin schreiben.',
+            ),
+            s.karte.innerText,
+        );
+        assert.ok(s.karte.innerText.includes('Ziel: /k/ziel-a, /k/ziel-b'), s.karte.innerText);
+        assert.deepEqual(
+            s.knoepfe(s.karte).map((k) => k.textContent),
+            ['Immer für diesen Kennel', 'Einmal', 'Nein'],
+        );
+        assert.equal(laufAufrufe(s).length, 0, 'vor der Zusage kein fetch');
+        await warte(650);
+        s.knopf(s.karte, 'Einmal').click();
+        await warte(30);
+        assert.equal(s.karte.hidden, true);
+        assert.deepEqual(
+            laufAufrufe(s).map((f) => [f.method, JSON.parse(f.body ?? '{}')]),
+            [
+                ['POST', { kennel: 'shell-k', ziel: 'ziel-a', query: { ansicht: 'ueberblick' } }],
+                ['POST', { kennel: 'shell-k', ziel: 'ziel-b', body: { op: 'anlegen', art: 'frage', titel: 'Warum?' } }],
+            ],
+        );
+        laufFrage(port, 'l3');
+        await warte(30);
+        assert.equal(s.karte.hidden, true, 'danach ohne Karte');
+        assert.equal(laufAufrufe(s).length, 3);
+        assert.ok(s.griff.classList.contains('blitz'), 'ohne Karte blitzt der Griff');
+        assert.deepEqual(
+            laufAntworten(antworten).map((a) => [a.anfrage, a.ok, a.status, a.json]),
+            [
+                ['l1', true, 200, { projekt: 'p', ok: true, text: 'Stand' }],
+                ['l2', true, 200, { projekt: 'p', ok: true, text: 'Stand' }],
+                ['l3', true, 200, { projekt: 'p', ok: true, text: 'Stand' }],
+            ],
+        );
+        assert.equal(s.dokument.title, 'Start', 'nichts sonst');
+    } finally {
+        port.close();
+    }
+});
+
+test('kennel_lauf (Skript): "Nein" beantwortet alle wartenden ohne fetch; danach Ruhezeit; der Ablauf der Karte ebenso', async () => {
+    const s = laufendeShell({ koerper: LAUF_KOERPER, speicher: kontoSpeicher(), fetch: laufOk() });
+    const port = s.verbinde();
+    const antworten = lausche(port);
+    try {
+        laufFrage(port, 'l1');
+        laufFrage(port, 'l2');
+        await warte(650);
+        s.knopf(s.karte, 'Nein').click();
+        await warte(20);
+        laufFrage(port, 'l3');
+        await warte(20);
+        assert.deepEqual(
+            laufAntworten(antworten).map((a) => `${a.anfrage}:${a.fehler}`),
+            ['l1:nutzer_abgelehnt', 'l2:nutzer_abgelehnt', 'l3:ruhezeit'],
+        );
+        assert.equal(s.fetchAufrufe.length, 0);
+    } finally {
+        port.close();
+    }
+    // Ablauf der Karte (60 s) ueber eine verkuerzte Uhr der Seite
+    const schnell = ((f: () => void, ms: number) => setTimeout(f, ms >= 60000 ? 5 : ms)) as unknown as typeof setTimeout;
+    const t = laufendeShell({ koerper: LAUF_KOERPER, speicher: kontoSpeicher(), fetch: laufOk(), setTimeout: schnell });
+    const p2 = t.verbinde();
+    const a2 = lausche(p2);
+    try {
+        laufFrage(p2, 'z1');
+        await warte(50);
+        assert.deepEqual(
+            laufAntworten(a2).map((a) => `${a.anfrage}:${a.fehler}`),
+            ['z1:zeit_abgelaufen'],
+        );
+        assert.equal(t.fetchAufrufe.length, 0);
+    } finally {
+        p2.close();
+    }
+});
+
+test('kennel_lauf (Skript): "Immer" merkt unter dem Schluessel; die naechste Seite laeuft ohne Karte; Widerrufen im Menue fragt wieder', async () => {
+    const speicher = kontoSpeicher();
+    const s = laufendeShell({ koerper: LAUF_KOERPER, speicher, fetch: laufOk() });
+    const port = s.verbinde();
+    try {
+        laufFrage(port, 'l1');
+        await warte(650);
+        s.knopf(s.karte, 'Immer für diesen Kennel').click();
+        await warte(20);
+        assert.equal(speicher.getItem('slopdogs.shell.v1.SchluesselSchluessel1.kennel_lauf'), '1');
+        assert.equal(laufAufrufe(s).length, 1);
+    } finally {
+        port.close();
+    }
+    const t = laufendeShell({ koerper: LAUF_KOERPER, speicher, fetch: laufOk() });
+    const p2 = t.verbinde();
+    const a2 = lausche(p2);
+    try {
+        laufFrage(p2, 'm1');
+        await warte(20);
+        assert.equal(t.karte.hidden, true, 'gemerkt: keine Karte');
+        assert.equal(laufAufrufe(t).length, 1);
+        assert.equal(laufAntworten(a2)[0]?.anfrage, 'm1');
+        t.griff.click();
+        await warte(650);
+        assert.ok(
+            t.menue.innerText.includes('Verknüpfte Kennels') && t.menue.innerText.includes('/k/ziel-a, /k/ziel-b'),
+            t.menue.innerText,
+        );
+        assert.ok(t.menue.innerText.includes('den verknüpften Kennel mit deiner Anmeldung lesen und darin schreiben'), t.menue.innerText);
+        t.knopf(t.menue, 'Widerrufen').click();
+        assert.equal(speicher.getItem('slopdogs.shell.v1.SchluesselSchluessel1.kennel_lauf'), null);
+        t.griff.click();
+        laufFrage(p2, 'm2');
+        await warte(20);
+        assert.equal(t.karte.hidden, false, 'nach dem Widerruf wieder die Karte');
+        assert.equal(laufAufrufe(t).length, 1);
+    } finally {
+        p2.close();
+    }
+});
+
+test('kennel_lauf (Skript): Antwort zu gross, kein JSON, Fehlerstatus, Netz weg; 401 einer angemeldet geladenen Seite baut ab', async () => {
+    const faelle: Array<{ fetch: () => Promise<unknown>; erwartet: Partial<LaufNachricht> }> = [
+        { fetch: laufOk({ text: 'x'.repeat(64 * 1024) }), erwartet: { ok: false, status: 200, fehler: 'zu_gross' } },
+        { fetch: laufOk('<html>'), erwartet: { ok: false, status: 200, fehler: 'antwort_ungueltig' } },
+        { fetch: laufOk({ fehler: 'kennel_lauf_verboten' }, 403), erwartet: { ok: false, status: 403, fehler: 'kennel_lauf_verboten' } },
+        { fetch: laufOk([], 502), erwartet: { ok: false, status: 502, fehler: 'http_502' } },
+        { fetch: async () => Promise.reject(new Error('offline')), erwartet: { ok: false, fehler: 'netz' } },
+    ];
+    for (const f of faelle) {
+        const s = laufendeShell({
+            koerper: LAUF_KOERPER,
+            speicher: kontoSpeicher(KONTO_A, { 'slopdogs.shell.v1.SchluesselSchluessel1.kennel_lauf': '1' }),
+            fetch: f.fetch,
+        });
+        const port = s.verbinde();
+        const antworten = lausche(port);
+        try {
+            laufFrage(port, 'f1');
+            await warte(30);
+            const a = laufAntworten(antworten);
+            assert.equal(a.length, 1);
+            for (const [k, v] of Object.entries(f.erwartet))
+                assert.deepEqual(a[0][k as keyof LaufNachricht], v, `${k}: ${JSON.stringify(a[0])}`);
+            assert.equal(a[0].anfrage, 'f1');
+            if (a[0].fehler === 'zu_gross' || a[0].fehler === 'antwort_ungueltig')
+                assert.ok(!('json' in a[0]), 'nichts Grosses oder Rohes an die Seite');
+        } finally {
+            port.close();
+        }
+    }
+    const speicher = kontoSpeicher(KONTO_A, { 'slopdogs.shell.v1.SchluesselSchluessel1.kennel_lauf': '1' });
+    const s = laufendeShell({ koerper: LAUF_KOERPER, speicher, fetch: laufOk({ fehler: 'anmeldung_noetig' }, 401) });
+    const port = s.verbinde();
+    const antworten = lausche(port);
+    try {
+        laufFrage(port, 'w1');
+        await warte(30);
+        assert.equal(laufAntworten(antworten)[0]?.fehler, 'konto_gewechselt');
+        assert.match(s.meldung.textContent, /Anmeldung hat sich geändert/);
+        assert.equal(speicher.getItem('slopdogs.shell.v1.konto'), null, 'Gedaechtnis des alten Kontos geloescht');
+    } finally {
+        port.close();
+    }
+});
+
+test('kennel_lauf (Skript): hoechstens 8 offen; parallele Anfragen werden nicht als bereits_angefragt abgewiesen', async () => {
+    const haengt = async () => new Promise(() => {});
+    const s = laufendeShell({
+        koerper: LAUF_KOERPER,
+        speicher: kontoSpeicher(KONTO_A, { 'slopdogs.shell.v1.SchluesselSchluessel1.kennel_lauf': '1' }),
+        fetch: haengt,
+    });
+    const port = s.verbinde();
+    const antworten = lausche(port);
+    try {
+        for (let i = 0; i < 9; i++) laufFrage(port, `p${i}`);
+        await warte(30);
+        assert.equal(laufAufrufe(s).length, 8);
+        assert.deepEqual(
+            laufAntworten(antworten).map((a) => `${a.anfrage}:${a.fehler}`),
+            ['p8:zu_viele'],
+        );
+    } finally {
+        port.close();
+    }
 });

@@ -29,11 +29,22 @@
  * LADE_FRIST_MS): sonst ist es ein Folgedokument (das markierte hat z. B. `shell:weg` verschluckt und vor seinem load navigiert).
  *   Kennel -> Shell (window): shell:hallo; vom Server-Skript: shell:dokument, shell:geladen, shell:weg, shell:titel { titel }
  *   Kennel -> Shell (Port):   shell:anfrage { faehigkeit, optionen? }, shell:stopp { faehigkeit }, shell:antwort { sdp }, shell:ice { ice },
- *                             shell:griff { ecke: 'oben-rechts' | 'oben-links' } (anderes wird ignoriert), shell:anmeldung
+ *                             shell:griff { ecke: 'oben-rechts' | 'oben-links' } (anderes wird ignoriert), shell:anmeldung;
+ *                             kennel_lauf: shell:anfrage { faehigkeit: 'kennel_lauf', optionen: { anfrage, ziel, query?, body? } }
  *   Shell -> Kennel (Port):   shell:bereit { faehigkeit, ... }, shell:abgelehnt { faehigkeit, grund, detail?, bremse?, wartenSekunden?, grenze? },
  *                             (Notbremse: Wartezeit und Grenze nur im eigenen, sicheren Kennel), shell:beendet { faehigkeit, grund? },
- *                             shell:angebot { sdp }, shell:ice { ice }, shell:anmeldung { angemeldet }
- *   Shell -> Kennel (window): shell:hallo-antwort { faehigkeiten } + Port
+ *                             shell:angebot { sdp }, shell:ice { ice }, shell:anmeldung { angemeldet },
+ *                             shell:lauf-antwort { faehigkeit: 'kennel_lauf', anfrage, ok, status?, json?, fehler? }
+ *   Shell -> Kennel (window): shell:hallo-antwort { faehigkeiten, laufZiele? } + Port
+ *
+ * kennel_lauf (0.3.0): Anfrage und Antwort statt Start und Stopp. Die Seite nennt eine Anfrage-ID (^[A-Za-z0-9_-]{1,64}$), ein Ziel und
+ * hoechstens Query und Body; jede Antwort (auch jede Ablehnung) kommt als shell:lauf-antwort mit derselben ID, nie als shell:abgelehnt.
+ * Das Ziel muss in der Startliste stehen, die der Server beim Seitenbau nennt (`data-lauf-ziele`, aus `shellLaufZiele` des Shell-Kennels;
+ * die Seite erfaehrt sie in der hallo-antwort), sonst geht nichts ins Netz; ebenso ohne Anmeldung. Die Shell ruft `POST /api/shell/lauf`
+ * mit `{ kennel: <Kennel aus dem eigenen Pfad>, ziel, query?, body? }` und der Sitzung; den Kennel nennt nie die Seite. Beim ersten Mal
+ * je Seite fragt eine Karte ("Immer für diesen Kennel" merkt es wie jede Erlaubnis); danach laeuft jede Anfrage ohne Karte, der Griff
+ * blitzt. Wartende Anfragen teilen sich eine Karte; "Nein" und Ablauf beantworten alle. Grenzen wie die Route: Body 8 KB, Antwort an die
+ * Seite 64 KB (sonst `zu_gross`), hoechstens LAUF_OFFEN_MAX offen und LAUF_PRO_MINUTE je Minute.
  *
  * Menue-Faehigkeiten: `bewertbar` zeigt im Menue den Schnitt der Sterne (alle) und, angemeldet, Sterne (nicht am eigenen Kennel) und
  * Favorit. `anmeldung` zeigt Anmelden bzw. Konto; der Kennel darf fragen, ob der Besucher angemeldet ist (`shell:anmeldung` ->
@@ -68,7 +79,15 @@
  * Schliessen des Menues.
  */
 
-import type { ShellFaehigkeit } from './faehigkeiten';
+import {
+    laufZieleAus,
+    SHELL_LAUF_ANTWORT_MAX,
+    SHELL_LAUF_BODY_MAX,
+    SHELL_LAUF_QUERY_MAX,
+    SHELL_LAUF_WERT_MAX,
+    SHELL_LAUF_ZIELE_MAX,
+    type ShellFaehigkeit,
+} from './faehigkeiten';
 import type { KennelKopf } from './kopf';
 import { SHELL_PROTOKOLL } from './typen';
 
@@ -106,6 +125,11 @@ export interface ShellKennelInfo {
     readonly bewerten?: 'ja' | 'anmelden' | 'nein';
     /** Ist der Kennel ein Favorit des angemeldeten Besuchers? Fehlt anonym. */
     readonly favorit?: boolean;
+    /**
+     * Ziele fuer `kennel_lauf` (Lineage-IDs, hoechstens 10; Spalte `shellLaufZiele` des Shell-Kennels, nur der Besitzer setzt sie). Der
+     * Server liefert sie nur, wenn `kennel_lauf` angemeldet ist; die Seite nimmt nur IDs in Form (`laufZieleAus`).
+     */
+    readonly laufZiele?: readonly string[];
 }
 
 function esc(text: string): string {
@@ -175,7 +199,7 @@ ${kopfHtml(kopf, info.name ?? '')}
 <link rel="stylesheet" href="/api/shell/stil?v=${SHELL_PROTOKOLL}">
 <script src="/api/shell/skript?v=${SHELL_PROTOKOLL}" defer></script>
 </head>
-<body data-protokoll="${SHELL_PROTOKOLL}" data-faehigkeiten="${esc(info.faehigkeiten.join(','))}" data-besitz="${esc(info.besitz)}" data-gemini-zahlt="${esc(info.geminiZahlt ?? 'keiner')}" data-angemeldet="${info.angemeldet === true ? '1' : '0'}" data-gemini-rest="${info.geminiRest === undefined ? '' : info.geminiRest === null ? 'unbegrenzt' : String(Math.max(0, Math.trunc(info.geminiRest)))}" data-name="${maskiereAttribut((info.name ?? '').slice(0, 120))}" data-erlaubnis="${info.erlaubnisSchluessel && SHELL_ERLAUBNIS_RX.test(info.erlaubnisSchluessel) ? info.erlaubnisSchluessel : ''}" data-konto="${info.kontoMarke && SHELL_ERLAUBNIS_RX.test(info.kontoMarke) ? info.kontoMarke : ''}" data-eigen-sicher="${info.eigenSicher === true ? '1' : '0'}" data-bewerten="${info.bewerten === 'ja' || info.bewerten === 'nein' ? info.bewerten : 'anmelden'}" data-favorit="${info.favorit === true ? '1' : info.favorit === false ? '0' : ''}">
+<body data-protokoll="${SHELL_PROTOKOLL}" data-faehigkeiten="${esc(info.faehigkeiten.join(','))}" data-besitz="${esc(info.besitz)}" data-gemini-zahlt="${esc(info.geminiZahlt ?? 'keiner')}" data-angemeldet="${info.angemeldet === true ? '1' : '0'}" data-gemini-rest="${info.geminiRest === undefined ? '' : info.geminiRest === null ? 'unbegrenzt' : String(Math.max(0, Math.trunc(info.geminiRest)))}" data-name="${maskiereAttribut((info.name ?? '').slice(0, 120))}" data-erlaubnis="${info.erlaubnisSchluessel && SHELL_ERLAUBNIS_RX.test(info.erlaubnisSchluessel) ? info.erlaubnisSchluessel : ''}" data-konto="${info.kontoMarke && SHELL_ERLAUBNIS_RX.test(info.kontoMarke) ? info.kontoMarke : ''}" data-eigen-sicher="${info.eigenSicher === true ? '1' : '0'}" data-bewerten="${info.bewerten === 'ja' || info.bewerten === 'nein' ? info.bewerten : 'anmelden'}" data-favorit="${info.favorit === true ? '1' : info.favorit === false ? '0' : ''}" data-lauf-ziele="${esc(laufZieleAus(info.faehigkeiten, info.laufZiele).join(','))}">
 <div id="buehne" class="ecke-oben-rechts">
 <iframe id="rahmen" title="Kennel" sandbox="${SHELL_RAHMEN_SANDBOX}" allow="${SHELL_RAHMEN_ALLOW}" data-marke="${esc(marke)}" data-srcdoc="${maskiereAttribut(srcdoc)}"></iframe>
 <button id="griff" type="button" aria-label="SlopDogs-Menü" aria-haspopup="true" aria-expanded="false"><span class="punkt aufnahme" hidden></span><span class="punkt wach" hidden></span><span class="punkt hinweis" hidden></span></button>
@@ -261,6 +285,19 @@ export const SHELL_SKRIPT = String.raw`(function () {
   var LADE_FRIST_MS = 1500;
   var GROESSE_MAX = 25 * 1024 * 1024;
   var NAME_MAX = 40;
+  // kennel_lauf: Grenzen wie die Route /lauf; dazu hoechstens so viele offene Anfragen (wartend und laufend) und so viele je Minute.
+  var LAUF = 'kennel_lauf';
+  var LAUF_PFAD = '/api/shell/lauf';
+  var LAUF_ZIELE_MAX = ${SHELL_LAUF_ZIELE_MAX};
+  var LAUF_QUERY_MAX = ${SHELL_LAUF_QUERY_MAX};
+  var LAUF_WERT_MAX = ${SHELL_LAUF_WERT_MAX};
+  var LAUF_BODY_MAX = ${SHELL_LAUF_BODY_MAX};
+  var LAUF_ANTWORT_MAX = ${SHELL_LAUF_ANTWORT_MAX};
+  var LAUF_SCHLUESSEL_RX = /^[A-Za-z0-9_.-]{1,64}$/;
+  var LAUF_ID_RX = /^[A-Za-z0-9_-]{1,64}$/;
+  var LAUF_OFFEN_MAX = 8;
+  var LAUF_PRO_MINUTE = 20;
+  var LAUF_FRIST_MS = 30000;
   // Browser-Faehigkeiten (der Kennel fragt sie an). Die Menue-Faehigkeiten 'bewertbar' und 'anmeldung' stehen bewusst nicht hier.
   var NAMEN = {
     microphone: 'Mikrofon', camera: 'Kamera', screen: 'Bildschirm', datei: 'Datei', zwischenablage: 'Zwischenablage',
@@ -271,6 +308,7 @@ export const SHELL_SKRIPT = String.raw`(function () {
     'zwischenablage:lesen': 'deine Zwischenablage lesen', 'zwischenablage:schreiben': 'in deine Zwischenablage schreiben',
     benachrichtigung: 'dir eine Benachrichtigung zeigen', wachhalten: 'den Bildschirm wach halten', vollbild: 'in den Vollbildmodus wechseln',
     standort: 'deinen Standort wissen',
+    kennel_lauf: 'den verknüpften Kennel mit deiner Anmeldung lesen und darin schreiben',
     // Die Dauer ist an GEMINI_TOKEN_LEBENSDAUER_KURZ_MS in dogs-gemini gekoppelt: jede Karte fuer ein Token betrifft die kurze Laufzeit
     // (die lange gibt es nur fuer den eigenen Key im eigenen, sicheren Kennel, und der kommt ohne Karte).
     'token:gemini@du': 'Gemini mit deinem Key nutzen (eine Sitzung bis 10 Minuten) - das kostet dein Kontingent',
@@ -278,7 +316,7 @@ export const SHELL_SKRIPT = String.raw`(function () {
   };
   var ANZEIGE = { microphone: 'Mikrofon aktiv', camera: 'Kamera aktiv', screen: 'Bildschirm wird geteilt', wachhalten: 'Wach halten aktiv', vollbild: 'Vollbild' };
   // Kurzer Text am Griff, wenn etwas ohne Karte gestartet oder geliefert wurde (der Griff blitzt dazu auf).
-  var BLITZ = { microphone: 'Mikrofon gestartet', camera: 'Kamera gestartet', wachhalten: 'Wach halten gestartet', standort: 'Standort gelesen', 'token:gemini': 'Gemini-Token geholt' };
+  var BLITZ = { microphone: 'Mikrofon gestartet', camera: 'Kamera gestartet', wachhalten: 'Wach halten gestartet', standort: 'Standort gelesen', 'token:gemini': 'Gemini-Token geholt', kennel_lauf: 'Verknüpfter Kennel gelaufen' };
   var MEDIEN = { microphone: 1, camera: 1, screen: 1 };
   var AUFNAHMEN = ['microphone', 'camera', 'screen'];
   // Gemerkt starten diese ohne Karte (der Browser braucht keine Geste); alle anderen brauchen einen Tipp auf der Karte.
@@ -306,8 +344,11 @@ export const SHELL_SKRIPT = String.raw`(function () {
   var angemeldet = roh.filter(function (f) { return NAMEN[f]; });
   var bewertbar = roh.indexOf('bewertbar') >= 0;
   var mitAnmeldung = roh.indexOf('anmeldung') >= 0;
+  // kennel_lauf ist keine Browser-Faehigkeit (kein Zustand, kein Start/Stopp): eigene Merker. Die Ziele nur aus der Seite des Servers.
+  var mitLauf = roh.indexOf(LAUF) >= 0;
+  var laufZiele = mitLauf ? daten('lauf-ziele').split(',').filter(function (z, i, alle) { return KENNEL_ID_RX.test(z) && alle.indexOf(z) === i; }).slice(0, LAUF_ZIELE_MAX) : [];
   // Was der Kennel in der hallo-antwort sieht: alle angemeldeten Faehigkeiten, auch die des Menues.
-  var alleAngemeldet = angemeldet.concat(bewertbar ? ['bewertbar'] : [], mitAnmeldung ? ['anmeldung'] : []);
+  var alleAngemeldet = angemeldet.concat(bewertbar ? ['bewertbar'] : [], mitAnmeldung ? ['anmeldung'] : [], mitLauf ? [LAUF] : []);
   var istAngemeldet = daten('angemeldet') === '1';
   var fremd = daten('besitz') === 'fremd';
   var zahlt = daten('gemini-zahlt');
@@ -608,17 +649,28 @@ export const SHELL_SKRIPT = String.raw`(function () {
         t.appendChild(zeile);
       });
       menue.appendChild(t);
-      var g = alleGemerkten();
-      if (g.length) {
-        var tg = teil('Immer erlaubt für diesen Kennel');
-        g.forEach(function (n) {
-          var zeile = el('div', 's-zeile');
-          zeile.appendChild(el('span', '', AKTION[n] || NAMEN[n]));
-          zeile.appendChild(knopf('Widerrufen', '', function () { vergiss(n); baueMenue(); umgebaut(); }, true));
-          tg.appendChild(zeile);
-        });
-        menue.appendChild(tg);
-      }
+    }
+    // Verknuepfte Kennels (kennel_lauf): die Ziele des Servers; "Aus" nimmt die Freigabe dieser Seite zurueck (frei, nimmt nur Rechte).
+    if (mitLauf && laufZiele.length) {
+      var tl = teil('Verknüpfte Kennels');
+      var zl = el('div', 's-zeile');
+      zl.appendChild(el('span', '', laufZiele.map(function (z) { return '/k/' + z; }).join(', ')));
+      if (laufFrei) { zl.appendChild(el('span', 's-an', 'frei')); zl.appendChild(knopf('Aus', 'aus', function () { laufFrei = false; kartenEnde(LAUF, false); menueNeu(); }, true)); }
+      else zl.appendChild(el('span', 's-leise', schlange.indexOf(LAUF) >= 0 ? 'fragt' : 'aus'));
+      tl.appendChild(zl);
+      menue.appendChild(tl);
+    }
+    // Gemerkte Erlaubnisse, auch die ohne Browser-Faehigkeit (kennel_lauf); Widerrufen wirkt sofort.
+    var g = alleGemerkten();
+    if (g.length) {
+      var tg = teil('Immer erlaubt für diesen Kennel');
+      g.forEach(function (n) {
+        var zeile = el('div', 's-zeile');
+        zeile.appendChild(el('span', '', AKTION[n] || NAMEN[n]));
+        zeile.appendChild(knopf('Widerrufen', '', function () { vergiss(n); if (n === LAUF) laufFrei = false; baueMenue(); umgebaut(); }, true));
+        tg.appendChild(zeile);
+      });
+      menue.appendChild(tg);
     }
     if (bewertbar) menue.appendChild(bewertungsTeil());
     // Konto: mit 'anmeldung' Anmelden bzw. Konto; braucht eine angemeldete Faehigkeit die Anmeldung (Gemini), Anmelden auch ohne.
@@ -724,6 +776,7 @@ export const SHELL_SKRIPT = String.raw`(function () {
     reihe.appendChild(knopf('Nein', '', function () { entscheide(f, 'nein'); }, true));
     karte.appendChild(reihe);
     if (f === 'datei') karte.appendChild(el('p', 's-leise', 'Du kannst die Datei auch hierher ziehen.'));
+    if (f === LAUF) karte.appendChild(el('p', 's-leise', 'Ziel: ' + laufZiele.map(function (z) { return '/k/' + z; }).join(', ')));
   }
   karte.addEventListener('dragover', function (e) { e.preventDefault(); });
   karte.addEventListener('drop', function (e) {
@@ -813,6 +866,8 @@ export const SHELL_SKRIPT = String.raw`(function () {
     return 'fehler';
   }
   function ablehnen(f, grund, detail, bremse) {
+    // kennel_lauf antwortet je Anfrage mit ihrer ID (shell:lauf-antwort): Nein und Ablauf der Karte beantworten alle wartenden.
+    if (f === LAUF) { laufAbweisen(grund); return; }
     // Nur beim Kippen umbauen: eine Schleife von Anfragen ohne Anmeldung baute sonst das Menue (und seine Sperre) alle paar ms neu.
     if (grund === 'anmeldung_noetig' && !istAngemeldet && !anmeldenNoetig) { anmeldenNoetig = true; punkte(); menueNeu(); }
     var m = { typ: 'shell:abgelehnt', faehigkeit: f, grund: grund, detail: detail };
@@ -1021,6 +1076,7 @@ export const SHELL_SKRIPT = String.raw`(function () {
 
   // Startet eine angefragte Faehigkeit. Aufgerufen aus dem Klick auf die Karte (Geste) oder, gemerkt und ohne Geste, direkt.
   function starte(f, auto) {
+    if (f === LAUF) { if (!gesperrt) laufFreigegeben(); return; }
     var z = zustand[f];
     if (gesperrt || !z || z.aktiv) return;
     meldung('');
@@ -1075,6 +1131,7 @@ export const SHELL_SKRIPT = String.raw`(function () {
   }
   function anfrage(m) {
     var f = m.faehigkeit;
+    if (f === LAUF) { laufAnfrage(m); return; }
     if (f === 'bewertbar' || f === 'anmeldung') { menueAnfrage(f); return; }
     if (typeof f !== 'string' || !NAMEN[f]) { ablehnen(String(f).slice(0, 40), 'unbekannt'); return; }
     if (angemeldet.indexOf(f) < 0) { ablehnen(f, 'nicht_angemeldet'); return; }
@@ -1103,6 +1160,110 @@ export const SHELL_SKRIPT = String.raw`(function () {
     menueNeu();
   }
 
+  // --- kennel_lauf: Anfrage -> Antwort mit derselben ID; das Ziel nur aus der Startliste des Servers -------------
+  // Beim ersten Mal je Seite die Karte (alle wartenden Anfragen teilen sie); "Einmal" gibt bis zum Neuladen frei, "Immer" merkt es unter
+  // dem Erlaubnis-Schluessel. Ohne Karte blitzt der Griff bei jedem Lauf. Der Server prueft jeden Lauf selbst (Faehigkeit, Ziel, Hand).
+  var laufWartend = [], laufLaufend = 0, laufZeiten = [], laufFrei = false;
+  function laufAntwort(id, antwort) {
+    antwort.typ = 'shell:lauf-antwort';
+    antwort.faehigkeit = LAUF;
+    if (id !== null) antwort.anfrage = id;
+    sende(antwort);
+  }
+  function laufFehler(id, fehler) { laufAntwort(id, { ok: false, fehler: fehler }); }
+  function laufAbweisen(grund) { laufWartend.splice(0).forEach(function (a) { laufFehler(a.id, grund); }); punkte(); }
+  // Laenge in Bytes (UTF-8) ohne TextEncoder; ein einzelnes Surrogat zaehlt als zu gross.
+  function utf8Laenge(text) { try { return encodeURIComponent(text).replace(/%[0-9A-F]{2}/g, '.').length; } catch (e) { return Infinity; } }
+  // Nur eine flache Query mit String-Werten (wie die Route); sonst null.
+  function laufQuery(q) {
+    if (q === undefined || q === null) return {};
+    if (typeof q !== 'object' || Array.isArray(q)) return null;
+    var namen = Object.keys(q), aus = {};
+    if (namen.length > LAUF_QUERY_MAX) return null;
+    for (var i = 0; i < namen.length; i++) {
+      var wert = q[namen[i]];
+      if (!LAUF_SCHLUESSEL_RX.test(namen[i]) || namen[i] === '__proto__' || typeof wert !== 'string' || wert.length > LAUF_WERT_MAX) return null;
+      aus[namen[i]] = wert;
+    }
+    return aus;
+  }
+  function laufMinuteFrei() {
+    var jetzt = Date.now();
+    laufZeiten = laufZeiten.filter(function (t) { return jetzt - t < 60000; });
+    if (laufZeiten.length >= LAUF_PRO_MINUTE) return false;
+    laufZeiten.push(jetzt);
+    return true;
+  }
+  function laufAnfrage(m) {
+    var o = m.optionen && typeof m.optionen === 'object' ? m.optionen : {};
+    var id = typeof o.anfrage === 'string' && LAUF_ID_RX.test(o.anfrage) ? o.anfrage : null;
+    if (id === null) { laufFehler(null, 'anfrage_ungueltig'); return; }
+    if (!mitLauf) { laufFehler(id, 'nicht_angemeldet'); return; }
+    if (!istAngemeldet) { laufFehler(id, 'anmeldung_noetig'); return; }
+    // Das Ziel nur aus der Startliste des Servers, nie von der Seite: sonst geht nichts ins Netz.
+    var ziel = typeof o.ziel === 'string' && laufZiele.indexOf(o.ziel) >= 0 ? o.ziel : '';
+    if (!ziel) { laufFehler(id, 'ziel_nicht_erlaubt'); return; }
+    var query = laufQuery(o.query);
+    if (!query) { laufFehler(id, 'query_ungueltig'); return; }
+    var a = { id: id, ziel: ziel, query: query };
+    if (o.body !== undefined) {
+      var text;
+      try { text = JSON.stringify(o.body); } catch (e) { text = undefined; }
+      if (typeof text !== 'string') { laufFehler(id, 'body_ungueltig'); return; }
+      if (utf8Laenge(text) > LAUF_BODY_MAX) { laufFehler(id, 'zu_gross'); return; }
+      a.body = JSON.parse(text);
+    }
+    var gedrosselt = drosselGrund(LAUF);
+    if (gedrosselt) { laufFehler(id, gedrosselt); return; }
+    if (laufWartend.length + laufLaufend >= LAUF_OFFEN_MAX || !laufMinuteFrei()) { laufFehler(id, 'zu_viele'); return; }
+    if (laufFrei || gemerkt(merkName(LAUF))) { laufSenden(a); return; }
+    if (kontoAbgeloest || gesperrt) return; // das Lesen hat ein anderes Konto erkannt: die Seite baut ab
+    laufWartend.push(a);
+    if (schlange.indexOf(LAUF) >= 0) return; // eine Karte fuer alle wartenden Anfragen
+    schlange.push(LAUF);
+    if (schlange.length === 1) zeigeKarte(); else punkte();
+    menueNeu();
+  }
+  function laufFreigegeben() {
+    laufFrei = true;
+    punkte();
+    menueNeu();
+    laufWartend.splice(0).forEach(laufSenden);
+  }
+  // Der Lauf: Kennel aus dem eigenen Pfad, Ziel aus der Startliste, Sitzung der Origin. Die Antwort geht mit Status und JSON an die
+  // Seite, hoechstens LAUF_ANTWORT_MAX; 401 bei einer angemeldet geladenen Seite heisst: Sitzung weg (wie beim Gemini-Token).
+  function laufSenden(a) {
+    if (gesperrt) return;
+    laufLaufend += 1;
+    blitz(LAUF);
+    var koerper = { kennel: kennelId, ziel: a.ziel };
+    if (Object.keys(a.query).length) koerper.query = a.query;
+    if (a.body !== undefined) koerper.body = a.body;
+    var erledigt = false, frist = null;
+    var steuerung = typeof AbortController === 'function' ? new AbortController() : null;
+    function fertig(antwort) {
+      if (erledigt) return;
+      erledigt = true;
+      laufLaufend -= 1;
+      clearTimeout(frist);
+      laufAntwort(a.id, antwort);
+    }
+    frist = setTimeout(function () { if (steuerung) steuerung.abort(); fertig({ ok: false, fehler: 'zeit_abgelaufen' }); }, LAUF_FRIST_MS);
+    var init = { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify(koerper) };
+    if (steuerung) init.signal = steuerung.signal;
+    fetch(LAUF_PFAD, init).then(function (r) {
+      return r.text().then(function (text) {
+        if (r.status === 401 && istAngemeldet) { fertig({ ok: false, status: 401, fehler: 'konto_gewechselt' }); kontoGewechselt(); return; }
+        if (utf8Laenge(text) > LAUF_ANTWORT_MAX) { fertig({ ok: false, status: r.status, fehler: 'zu_gross' }); return; }
+        var j;
+        try { j = JSON.parse(text); } catch (e) { fertig({ ok: false, status: r.status, fehler: 'antwort_ungueltig' }); return; }
+        var antwort = { ok: r.ok === true, status: r.status, json: j };
+        if (!antwort.ok) antwort.fehler = j && typeof j.fehler === 'string' ? kappe(j.fehler, 40) : 'http_' + r.status;
+        fertig(antwort);
+      });
+    }).catch(function () { fertig({ ok: false, fehler: 'netz' }); });
+  }
+
   // --- Bindung an das erste Dokument --------------------------------------------
   // Alles stoppen und schliessen; die Shell bleibt danach tot, bis die Seite neu geladen wird. Nie ein Neuaufbau.
   function abbauen(text) {
@@ -1111,7 +1272,7 @@ export const SHELL_SKRIPT = String.raw`(function () {
     gesperrt = true;
     if (port) { port.onmessage = null; port.close(); port = null; }
     if (pc) { pc.close(); pc = null; }
-    schlange.length = 0; clearTimeout(karteZeit); karte.hidden = true;
+    schlange.length = 0; laufWartend.length = 0; clearTimeout(karteZeit); karte.hidden = true;
     Object.keys(zustand).forEach(function (f) { var z = zustand[f]; z.bittet = false; z.optionen = {}; });
     // srcdoc hat Vorrang vor src: erst das Attribut entfernen, dann leeren (sonst liefe das Dokument weiter).
     rahmen.removeAttribute('srcdoc');
@@ -1184,7 +1345,9 @@ export const SHELL_SKRIPT = String.raw`(function () {
     var kanal = new MessageChannel();
     port = kanal.port1;
     port.onmessage = vomKennel;
-    rahmen.contentWindow.postMessage({ typ: 'shell:hallo-antwort', faehigkeiten: alleAngemeldet }, '*', [kanal.port2]);
+    var halloAntwort = { typ: 'shell:hallo-antwort', faehigkeiten: alleAngemeldet };
+    if (mitLauf) halloAntwort.laufZiele = laufZiele.slice();
+    rahmen.contentWindow.postMessage(halloAntwort, '*', [kanal.port2]);
   });
   punkte();
   // Der Kennel laeuft als srcdoc im sandboxed Rahmen (Origin null). Erst jetzt, wo alles lauscht, bekommt der Rahmen sein Dokument.

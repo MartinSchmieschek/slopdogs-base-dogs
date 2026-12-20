@@ -1,0 +1,374 @@
+/**
+ * =========================================================================
+ *  PROJEKT-TYPEN — der Vertrag aus core 0.3.10 (`projekte.ts`), strukturell nachgebildet, plus die Datenformen
+ * =========================================================================
+ *
+ * Dieses Repo baut gegen core 0.3.0; was es dort noch nicht gibt, steht hier als Kopie, Feld fuer Feld wie in core.
+ * core prueft zur Laufzeit nur die Form, nicht die Herkunft der Typen. Der Server typecheckt diese Datei gegen
+ * core 0.3.10. Namen mit Praefix `Projekt`, damit sie neben den core-Typen nicht verwechselt werden.
+ *
+ * Teil 2 (ab "Datenformen") ist der Vertrag zwischen Server und Paket: `IProjektLauf.handle` liefert bei Erfolg
+ * `{ ok: true, projekt, daten }`, und `daten` hat GENAU eine dieser Formen. Das Paket baut daraus den Text
+ * (`ProjektText`), der Server baut die Daten. Eine unbekannte Form wird nie geraten, sondern als `ungueltig` gemeldet.
+ */
+
+// ---------------------------------------------------------------------------------------------------------------
+//  Teil 1: Spiegel der core-Typen
+// ---------------------------------------------------------------------------------------------------------------
+
+/** Wie `ProjektRolle`. */
+export type ProjektRolle = 'besitzer' | 'editor' | 'leser' | 'anonym';
+/** Wie `ProjektBindungsArt`. */
+export type ProjektBindungsArt = 'voll' | 'lesen' | 'eingang' | 'gemini' | 'lauscher';
+/** Wie `ProjektFehler`. */
+export type ProjektFehler =
+    | 'keine_rechte'
+    | 'eingefroren'
+    | 'konflikt'
+    | 'ungueltig'
+    | 'nicht_gefunden'
+    | 'lauf_nicht_eigen'
+    | 'kein_anfrage_body'
+    | 'bindung_tot'
+    | 'kein_projekt';
+
+/** Wie `ProjektLaufErgebnis`: Daten strukturiert, den Text baut das Paket. */
+export type ProjektLaufErgebnis =
+    | { readonly ok: true; readonly projekt: string; readonly daten: unknown }
+    | {
+          readonly ok: false;
+          readonly projekt: string | null;
+          readonly fehler: ProjektFehler;
+          readonly grund?: string;
+          readonly aktuell?: unknown;
+      };
+
+/** Wie `IProjektLauf`: das Projekt eines Laufs, nur ueber die Bindung des laufenden Kennels. */
+export interface IProjektLauf {
+    readonly projekt: string;
+    readonly art: ProjektBindungsArt;
+    readonly rolle: ProjektRolle | 'keine';
+    /** `anfrage` = bereinigter Body bzw. Ansicht-Anfrage; der Server prueft alles. */
+    handle(anfrage: Readonly<Record<string, unknown>>): Promise<ProjektLaufErgebnis>;
+}
+
+/** Warum es kein Projekt gibt (`kein_projekt`, `bindung_tot`, ...). */
+export interface ProjektLuecke {
+    readonly fehler: ProjektFehler;
+    readonly grund?: string;
+}
+
+/** Der Teil von `IBaseDogLaufKontext` (core 0.3.10), den der Projekt-Dog braucht; alles optional (aelterer Server). */
+export interface ProjektLaufKontext {
+    /** core 0.3.10: das Projekt dieses Laufs; null ohne lebende Bindung. */
+    projekt?(): Promise<IProjektLauf | null>;
+    /** core 0.3.10: warum `projekt()` null ist; null ohne Grund. */
+    projektLuecke?(): Promise<ProjektLuecke | null>;
+    /** core 0.3.7: der rohe Wert eines Query-Parameters; null, wenn er fehlt. */
+    rohParameter?(name: string): string | null;
+}
+
+/** Wie `ProjektListenEintrag`. */
+export interface ProjektListenEintrag {
+    readonly pid: string;
+    readonly titel: string;
+    readonly rolle: ProjektRolle;
+    readonly bindungen: number;
+    readonly tot: number;
+}
+
+/** Wie `ProjektEinstellung`. */
+export interface ProjektEinstellung {
+    readonly einwerfen: 'anonym' | 'leser' | 'editor' | 'besitzer';
+    readonly schreiben: 'leser' | 'editor' | 'besitzer';
+    readonly freigeben: 'editor' | 'besitzer';
+    readonly worker: 'leser' | 'editor' | 'besitzer';
+    readonly abnahme: 'editor' | 'besitzer';
+    readonly binden: 'editor' | 'besitzer';
+    readonly besucher: boolean;
+    readonly lauscherSchreiben: boolean;
+}
+
+/** Wie `ProjektBindungSicht`. */
+export interface ProjektBindungSicht {
+    readonly kennel: string;
+    readonly kennelName: string | null;
+    readonly art: ProjektBindungsArt;
+    readonly arten: readonly string[] | null;
+    readonly gebundenVon: string;
+    readonly gebundenAls: string;
+    readonly lebt: boolean;
+    readonly grund: 'kennel_fehlt' | 'neu_angelegt' | 'binder_ohne_recht' | 'unbekannt' | null;
+    /** Nur bei Art `lauscher`: laeuft er, oder warum ruht er; Merker der Zustellung. */
+    readonly lauscher?: ProjektLauscherZustand | null;
+}
+
+/** Wie `ProjektLauscherZustand` (ms seit 1970). */
+export interface ProjektLauscherZustand {
+    readonly laeuft: boolean;
+    /** Warum er ruht (z. B. editoren, nicht_bestaetigt, fremde_dogs, binder_nicht_besitzer, gesperrt, unbekannt); null wenn er laeuft. */
+    readonly grund: string | null;
+    /** Bis zu diesem Ereignis ist zugestellt. */
+    readonly gemeldetBis: number;
+    /** Vor diesem Zeitpunkt kein neuer Lauf (Mindestabstand oder Rueckfall nach Fehlschlaegen). */
+    readonly sperreBis: number | null;
+    readonly fehlerFolge: number;
+    readonly letzterLauf: number | null;
+}
+
+/** Wie `ProjektSicht`. */
+export interface ProjektSicht {
+    readonly pid: string;
+    readonly titel: string;
+    readonly besitzer: boolean;
+    readonly rolle: ProjektRolle;
+    readonly einstellung: ProjektEinstellung;
+    readonly bindungen: readonly ProjektBindungSicht[];
+}
+
+/** Wie `ProjektVerwaltungsErgebnis<T>`. */
+export type ProjektVerwaltungsErgebnis<T> =
+    { readonly ok: true; readonly daten: T } | { readonly ok: false; readonly fehler: ProjektFehler | 'zu_viele'; readonly text: string };
+
+/** Wie `IPluginProjekte`: die Verwaltung, die der Server nur diesem Plugin gibt. Jede Rolle rechnet der Server. */
+export interface IPluginProjekte {
+    liste(nutzerId: string): Promise<ProjektVerwaltungsErgebnis<readonly ProjektListenEintrag[]>>;
+    anlegen(nutzerId: string, e: { titel: string }): Promise<ProjektVerwaltungsErgebnis<{ pid: string }>>;
+    sicht(nutzerId: string, pid: string): Promise<ProjektVerwaltungsErgebnis<ProjektSicht>>;
+    aendern(
+        nutzerId: string,
+        pid: string,
+        e: { titel?: string; einstellung?: Readonly<Record<string, unknown>> },
+    ): Promise<ProjektVerwaltungsErgebnis<ProjektSicht>>;
+    binden(
+        nutzerId: string,
+        pid: string,
+        e: { kennel: string; art: ProjektBindungsArt; arten?: readonly string[] | null },
+    ): Promise<ProjektVerwaltungsErgebnis<ProjektSicht>>;
+    neuBinden(nutzerId: string, pid: string, kennel: string): Promise<ProjektVerwaltungsErgebnis<ProjektSicht>>;
+    loesen(nutzerId: string, pid: string, kennel: string): Promise<ProjektVerwaltungsErgebnis<ProjektSicht>>;
+    loeschen(nutzerId: string, pid: string, titel: string): Promise<ProjektVerwaltungsErgebnis<{ geloescht: true }>>;
+}
+
+/** Wie `DOG_PLUGIN_VERSION` in core. */
+export const PROJEKT_PLUGIN_VERSION = 1;
+
+/** Wie `IDogPlugin`. */
+export interface ProjektDogPlugin {
+    readonly version: 1;
+    readonly name: string;
+    erzeuge(host: ProjektPluginHost): ProjektPluginInstanz;
+}
+
+/** Wie `IPluginHost`, soweit das Plugin ihn braucht (`projekte` gibt es ab core 0.3.10). */
+export interface ProjektPluginHost {
+    log(stufe: 'info' | 'warn', text: string): void;
+    readonly projekte?: IPluginProjekte;
+}
+
+/** Wie `PluginAnfrage`. */
+export interface ProjektPluginAnfrage {
+    readonly params: Readonly<Record<string, string>>;
+    readonly query: Readonly<Record<string, string>>;
+    readonly body: unknown;
+    readonly nutzerId: string | null;
+    readonly roh: AsyncIterable<Uint8Array> | null;
+    kopf(name: string): string | undefined;
+    readonly signal: AbortSignal;
+}
+
+/** Wie `PluginAntwort`. */
+export interface ProjektPluginAntwort {
+    readonly status: number;
+    readonly json: unknown;
+    readonly kopf?: Readonly<Record<string, string>>;
+}
+
+/** Wie `PluginRoute`. */
+export interface ProjektPluginRoute {
+    readonly methode: 'GET' | 'POST' | 'PUT' | 'DELETE';
+    readonly pfad: string;
+    readonly anmeldung: 'pflicht' | 'frei';
+    /** core 0.3.9: nur die Browser-Sitzung, kein Bearer-/Personal-Token. */
+    readonly nurSitzung?: boolean;
+    behandle(anfrage: ProjektPluginAnfrage): Promise<ProjektPluginAntwort>;
+}
+
+/** Wie `IPluginInstanz` (nur Routen). */
+export interface ProjektPluginInstanz {
+    readonly routen?: readonly ProjektPluginRoute[];
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+//  Teil 2: Datenformen — was `IProjektLauf.handle` bei `ok: true` in `daten` liefert (der Server baut sie genau so)
+// ---------------------------------------------------------------------------------------------------------------
+
+export type ProjektKnotenArt = 'bereich' | 'aufgabe' | 'frage' | 'entscheidung' | 'eingang';
+/** Auf wen ein Knoten wartet; '' = auf niemanden. */
+export type ProjektWartetAuf = 'mensch' | 'worker' | '';
+
+/** Zaehler je Zweig, vom Server aus der schlanken Sicht gerechnet (nichts gespeichert). Nur im `ueberblick`. */
+export interface ProjektZaehler {
+    readonly wartetMensch: number;
+    readonly wartetWorker: number;
+    readonly offen: number;
+    readonly inArbeit: number;
+    readonly erledigt: number;
+}
+
+/** Ein gebauter Stand aus `fertig` (Ereignis `gebaut`, Feld `versionen`). */
+export interface ProjektVersionVerweis {
+    readonly lineageId: string;
+    readonly versionId: string;
+}
+
+/** Eine Zeile einer Liste: `nr`/`art`/`status`/`wartetAuf`/`titel`/`ver` immer, `zaehler` nur im Ueberblick. */
+export interface ProjektZeile {
+    readonly nr: number;
+    readonly art: ProjektKnotenArt;
+    readonly status: string;
+    readonly wartetAuf: ProjektWartetAuf;
+    readonly titel: string;
+    readonly ver: number;
+    readonly zaehler?: ProjektZaehler;
+    /** Vorfahren von oben nach unten (nur wo die Ansicht sie braucht: `wartet`, `detail`). Leer/fehlt = oberste Ebene. */
+    readonly pfad?: readonly ProjektPfadStueck[];
+    /** Nur `wartet`: die Kurzfassung des Knotens (hoechstens 280 Zeichen). */
+    readonly kurz?: string;
+    /** Nur `wartet`: geaendertAm (ms) — mit `nr` der Cursor der Fortsetzung. */
+    readonly geaendert?: number;
+    /**
+     * Die zuletzt gebauten Staende einer Aufgabe (`fertig` mit `versionen`): im Detail der Aufgabe und in `wartet` bei
+     * `abnahme`. Nur ab Rolle editor — Lesende und Anonyme bekommen das Feld nie.
+     */
+    readonly versionen?: readonly ProjektVersionVerweis[];
+}
+
+/** Fortsetzung von `wartet`: die naechste Seite beginnt nach dem Knoten `vor` mit geaendertAm `am` (Query `vor`, `am`). */
+export interface ProjektWartetFortsetzung {
+    readonly vor: number;
+    readonly am: number;
+}
+
+export interface ProjektPfadStueck {
+    readonly nr: number;
+    readonly titel: string;
+}
+
+/** Ein Ereignis; `kurz` ist hoechstens 280 Zeichen. `am` = ms seit 1970. */
+export interface ProjektEreignisZeile {
+    readonly nr: number;
+    /** 0 = das Projekt selbst. */
+    readonly knoten: number;
+    readonly art: string;
+    readonly vonArt: string;
+    readonly am: number;
+    readonly statusNach: string | null;
+    readonly kurz: string;
+}
+
+/**
+ * `ueberblick` (Standard), `wartet`, `knoten`: Zeilen in der Reihenfolge der Ansicht. Der Server liefert hoechstens 30
+ * Zeilen (`wartet`: `n`, Standard 30, hoechstens 50); `weitere` = was darueber hinaus da waere (0, wenn alles da ist;
+ * in `wartet` der Rest hinter der Seite). `titel` = Projekttitel. `knoten` = Wurzel einer Teilbaum-Ansicht (`knoten`),
+ * sonst null. `verborgeneEingaenge` = Eingaenge, die die Rolle (anonym, leser) nicht sieht — nur als Zahl, fehlt bei 0.
+ * `fortsetzung` nur in `wartet`, wenn es weitergeht.
+ */
+export interface ProjektListeDaten {
+    readonly ansicht: 'ueberblick' | 'wartet' | 'knoten';
+    readonly titel: string;
+    readonly auf?: 'mensch' | 'worker';
+    readonly knoten: number | null;
+    readonly zeilen: readonly ProjektZeile[];
+    readonly weitere: number;
+    readonly verborgeneEingaenge?: number;
+    readonly fortsetzung?: ProjektWartetFortsetzung;
+}
+
+/**
+ * `detail`: ein Knoten mit Text-Ausschnitt. `text` = der Teil ab `textAb` (Zeichen, 0-basiert), hoechstens 3000 Zeichen;
+ * `textGesamt` = Laenge des ganzen Textes; `fortsetzung` = naechstes `ab` oder null, wenn der Text zu Ende ist.
+ * `ereignisse` = die letzten 10 des Knotens (neueste zuerst), `fragen` = offene Kind-Fragen.
+ */
+export interface ProjektDetailDaten {
+    readonly ansicht: 'detail';
+    readonly knoten: ProjektZeile & {
+        readonly kurz: string;
+        readonly freigabeVer: number | null;
+        readonly geprueftVer: number | null;
+        /** Ein Worker haelt die Aufgabe (`in_arbeit`) — wer, verraet der Server nicht (keine Nutzer-ID). */
+        readonly genommen: boolean;
+        /** Der Lesende ist selbst der Halter. */
+        readonly vonDir: boolean;
+    };
+    readonly text: string;
+    readonly textAb: number;
+    readonly textGesamt: number;
+    readonly fortsetzung: number | null;
+    readonly ereignisse: readonly ProjektEreignisZeile[];
+    readonly fragen: readonly ProjektZeile[];
+}
+
+/**
+ * `verlauf`: Ereignisse absteigend (neueste zuerst), hoechstens `n`. `fortsetzung` = Wert fuer das naechste `vor`
+ * (kleinste gelieferte Nr) oder null, wenn es keine aelteren gibt. `knoten` = nur dieser Knoten, null = ganzes Projekt.
+ */
+export interface ProjektVerlaufDaten {
+    readonly ansicht: 'verlauf';
+    readonly knoten: number | null;
+    readonly ereignisse: readonly ProjektEreignisZeile[];
+    readonly fortsetzung: number | null;
+}
+
+/**
+ * Ergebnis einer Schreiboperation. `knoten`/`ver`/`status`/`wartetAuf` = der Knoten NACH der Operation (bei
+ * `einwerfen`/`anlegen`/`eingang_uebernehmen` der neue Knoten); `ereignis` = Nr des (ersten) Ereignisses;
+ * `angelegt` = Nummern weiterer neuer Knoten (Kind-Fragen aus `pruefen`/`fertig`), fehlt oder leer ohne.
+ */
+export interface ProjektSchreibDaten {
+    readonly ansicht: 'schreiben';
+    readonly op: string;
+    readonly knoten: number;
+    readonly ver: number;
+    readonly status: string;
+    readonly wartetAuf: ProjektWartetAuf;
+    readonly ereignis: number;
+    readonly angelegt?: readonly number[];
+}
+
+export type ProjektDaten = ProjektListeDaten | ProjektDetailDaten | ProjektVerlaufDaten | ProjektSchreibDaten;
+
+/**
+ * `aktuell` bei `konflikt`: der Stand des Knotens, gegen den die Operation lief (`ver` ist die aktuelle Version).
+ * Fehlt `aktuell` oder ist es kaputt, meldet der Text nur `konflikt`.
+ */
+export interface ProjektKonfliktAktuell {
+    readonly knoten: number;
+    readonly ver: number;
+    readonly status: string;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+//  Teil 3: Die Antwort des Dogs
+// ---------------------------------------------------------------------------------------------------------------
+
+/** Wo es weitergeht: der Wert fuer `ab` (Detail-Text), `vor` (Verlauf) bzw. `vor` und `am` (wartet). */
+export type ProjektFortsetzung = { readonly ab: number } | { readonly vor: number } | ProjektWartetFortsetzung;
+
+/** Die Antwort des `ProjektDog`. */
+export interface ProjektAntwort {
+    /** Die Projekt-ID des Laufs (aus der Bindung); null, wenn es kein Projekt gibt. */
+    readonly projekt: string | null;
+    readonly ok: boolean;
+    /** Fertig lesbar, hoechstens 3500 Zeichen. */
+    readonly text: string;
+    readonly weitere?: number;
+    readonly fortsetzung?: ProjektFortsetzung;
+    readonly fehler?: ProjektFehler;
+    readonly grund?: string;
+    /** Nur bei `konflikt`: der Stand des Knotens. */
+    readonly aktuell?: unknown;
+}
+
+/** Das Textbudget einer Antwort in Zeichen. */
+export const PROJEKT_TEXT_BUDGET = 3500;
