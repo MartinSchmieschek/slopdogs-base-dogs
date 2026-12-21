@@ -115,7 +115,14 @@ export interface TelegramEingangEintrag {
     readonly art: 'text' | 'knopf' | 'datei' | 'sprache' | 'foto' | 'sonstiges';
     readonly text?: string;
     readonly daten?: string;
-    readonly datei?: { readonly typ: string; readonly fileId: string; readonly groesse?: number; readonly mime?: string };
+    readonly datei?: {
+        readonly typ: string;
+        readonly fileId: string;
+        readonly groesse?: number;
+        readonly mime?: string;
+        /** Dateiname des Absenders (Dokument, Audio, Video); fremder Text. */
+        readonly name?: string;
+    };
     readonly ts: number;
 }
 
@@ -236,6 +243,12 @@ export class TelegramNutzerAblage {
 
     private gilt(id: TelegramUpdateId, o: Record<string, unknown> | null): boolean {
         return !!o && o.updateId === id.wert && typeof o.ts === 'number' && this.jetzt() - o.ts < TELEGRAM_EINGANG_GUELTIG_MS;
+    }
+
+    /** Der offene Eingang, der genau diese fileId traegt; null, wenn sie in keinem (mehr) steht. */
+    async eingangMitDatei(fileId: string): Promise<TelegramEingangEintrag | null> {
+        const eintraege = await Promise.all((await this.eingangIds()).map((id) => this.eingang(id)));
+        return eintraege.find((e) => e?.datei?.fileId === fileId) ?? null;
     }
 
     async entferneEingang(id: TelegramUpdateId): Promise<boolean> {

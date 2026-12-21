@@ -1,5 +1,20 @@
 # @martinschmieschek/slopdogs-dogs-telegram
 
+## 0.2.0
+
+### Minor Changes
+
+- **`TelegramDatei`** (live): downloads one file that the runner's bound chats sent to his own bot — photo (the largest size the inbox kept), voice message, video note, document, audio, video. Input `{ fileId, art?: 'inhalt' | 'meta' }` from the run body (`base:BodyRetriever`, which fulfils the pact like at `ProjektDog`) or a parent fulfilling `TelegramDateiQuery` (`TelegramDateiPact`).
+  - Same order as the other dogs: own run first (`eigenerLauf`), then the fileId must stand in an **open entry of the runner's own inbox** (`TelegramNutzerAblage.eingangMitDatei`) — a foreign, guessed, consumed or expired fileId answers `unbekannte_datei` without asking Telegram.
+  - Key: `static anmeldung` with the same alias `telegram-bot` and domain `api.telegram.org`; `kontext.schluessel` (the server's plugin lock: only classes of this package, only the runner's own key). `getFile` and the download from `https://api.telegram.org/file/bot{{key:telegram-bot}}/<file_path>` both go through `schluessel.fetch` — the dog never sees the token. The download asks for `antwort: 'bytes'` with `maxBytes` 8 MB and reads the body without a further copy.
+  - **Needs SlopDogs server 0.15.0** (`schluessel.fetch` with `antwort: 'bytes'`). The package checks this per call: without the server's mark `x-slopdogs-antwort: bytes` it answers `nicht_verfuegbar` instead of returning corrupted bytes. The peer dependency on core stays `^0.3.9` — the option is a server feature, not a core type (`TelegramSchluesselAnfrage` carries `antwort` and `maxBytes` structurally).
+  - `file_path` from Telegram goes into a URL only in the form `segment(.ext)/…` (no `..`, `%`, `?`, `:`), otherwise `telegram_fehler`. 30 s per call; `response_too_large` from the server becomes `zu_gross`.
+  - Answer `{ ok: true, fileId, art: foto|sprache|dokument|video|sonstiges, name?, mime, groesse, base64, text? }` (`text` for text MIME types up to 1 MB, `TELEGRAM_DATEI_TEXT_MAX_BYTES`), with `art: 'meta'` `{ ok: true, nurMeta: true, fileId, art, name?, mime, groesse }` after `getFile` only. Art from the inbox type: photo → foto, voice → sprache, video and video_note → video, document → dokument, audio and anything else → sonstiges. MIME from the inbox, else from the file extension (photos `image/jpeg`).
+  - At most 8 MB of content (`TELEGRAM_DATEI_MAX_BYTES`, like core's `SANDBOX_DATEI_MAX_BYTES` and the server's binary cap), checked against the inbox size, `getFile`'s `file_size` and the server's `maxBytes`; larger answers `zu_gross` with the metadata.
+  - One download per user at a time (`beschaeftigt`, checked before the rate limit so a refused try costs nothing). 30 downloads per 10 minutes per user (`TELEGRAM_DATEI_LIMIT`, own bucket next to the send limit).
+  - Errors are fixed reasons (`file_id_fehlt`, `unbekannte_datei`, `kein_schluessel`, `beschaeftigt`, `ratenlimit`, `zu_gross`, `telegram_fehler` and the run reasons) — never Telegram's text or a URL carrying the token. Nothing is stored.
+- Inbox entries keep the sender's file name as `datei.name` (documents, audio, video; capped at 128 characters, untrusted).
+
 ## 0.1.0
 
 ### Minor Changes

@@ -17,15 +17,20 @@ import type { TelegramPluginHost } from './typen';
 export const TELEGRAM_SENDE_LIMIT = 20;
 /** ... in diesem Fenster. */
 export const TELEGRAM_SENDE_FENSTER_MS = 10 * 60_000;
+/** Datei-Abrufe der Dogs (TelegramDatei) je Nutzer: so viele im selben Fenster. */
+export const TELEGRAM_DATEI_LIMIT = 30;
 
 let aktiv: TelegramPluginZugang | null = null;
 
 export class TelegramPluginZugang {
     /** Ratenlimit der Dogs (TelegramNachricht), je Nutzer. */
     readonly sendeLimit: Ratenlimit;
+    /** Ratenlimit der Datei-Abrufe (TelegramDatei), je Nutzer. */
+    readonly dateiLimit: Ratenlimit;
 
     constructor(private readonly host: TelegramPluginHost) {
         this.sendeLimit = new Ratenlimit(TELEGRAM_SENDE_LIMIT, TELEGRAM_SENDE_FENSTER_MS, () => host.now());
+        this.dateiLimit = new Ratenlimit(TELEGRAM_DATEI_LIMIT, TELEGRAM_SENDE_FENSTER_MS, () => host.now());
     }
 
     /** Der Zugang des zuletzt erzeugten Plugins; null ohne Plugin. */

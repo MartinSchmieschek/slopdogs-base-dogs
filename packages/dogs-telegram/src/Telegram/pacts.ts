@@ -33,3 +33,15 @@ export interface TelegramEingangAbfrage {
 export const TelegramEingangPact = createPact<TelegramEingangAbfrage>('TelegramEingangQuery', {
     fromSourceType: 'TelegramEingangAbfrage',
 });
+
+/** Was `TelegramDatei` laedt: eine fileId aus dem eigenen Eingang. */
+export interface TelegramDateiAbfrage {
+    /** Die fileId aus `TelegramEingang` (`eingaenge[].datei.fileId`). */
+    fileId: string;
+    /** `inhalt` (Standard): Bytes als base64; `meta`: nur Name, MIME und Groesse. */
+    art?: 'meta' | 'inhalt';
+}
+
+export const TelegramDateiPact = createPact<TelegramDateiAbfrage>('TelegramDateiQuery', {
+    fromSourceType: 'TelegramDateiAbfrage',
+});

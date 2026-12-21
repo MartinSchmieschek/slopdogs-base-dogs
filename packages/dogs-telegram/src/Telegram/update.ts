@@ -5,7 +5,7 @@
  *
  * Nur `message` und `callback_query` zaehlen (alles andere, auch `edited_message`, faellt weg). Alles darin ist fremde
  * Eingabe: Texte werden gekappt, Dateien, Fotos und Sprachnachrichten nur als Meta-Daten mit `file_id` uebernommen —
- * ihr Inhalt wird nie geladen.
+ * ihr Inhalt wird hier nie geladen (das tut erst TelegramDatei, auf Anfrage im eigenen Lauf).
  */
 
 import { kappe, TELEGRAM_NAME_MAX, TelegramChatId, TelegramUpdateId, type TelegramEingangEintrag } from './ablage';
@@ -16,6 +16,7 @@ export const TELEGRAM_TEXT_MAX = 4096;
 const DATEN_MAX = 64;
 const FILE_ID_MAX = 200;
 const MIME_MAX = 100;
+const DATEINAME_MAX = 128;
 
 /** `/start <code>` oder `/start@botname <code>`. */
 const START_RX = /^\/start(?:@[A-Za-z0-9_]{1,64})?(?:\s+(\S{1,128}))?\s*$/;
@@ -129,9 +130,16 @@ export class TelegramUpdate {
             if (!d || !fileId) continue;
             const groesse = typeof d.file_size === 'number' && Number.isSafeInteger(d.file_size) ? d.file_size : undefined;
             const mime = text(d.mime_type, MIME_MAX);
+            const name = text(d.file_name, DATEINAME_MAX);
             return {
                 art,
-                meta: { typ, fileId, ...(groesse !== undefined ? { groesse } : {}), ...(mime !== undefined ? { mime } : {}) },
+                meta: {
+                    typ,
+                    fileId,
+                    ...(groesse !== undefined ? { groesse } : {}),
+                    ...(mime !== undefined ? { mime } : {}),
+                    ...(name !== undefined ? { name } : {}),
+                },
             };
         }
         return null;
