@@ -105,13 +105,20 @@ export interface TelegramApiKeyAnmeldung {
     readonly einrichtenPfad?: string;
 }
 
-/** Wie `SchluesselAnfrage` (core 0.3.6). */
+/** Wie `SchluesselAnfrage` (core 0.3.6), dazu die Rumpf-Art des Servers (SlopDogs-Server 0.15.0). */
 export interface TelegramSchluesselAnfrage {
     readonly method?: string;
     readonly headers?: Readonly<Record<string, string>>;
     readonly body?: string;
     readonly signal?: AbortSignal;
+    /** `bytes`: der Rumpf der Response sind die Bytes selbst (`arrayBuffer()`), Marke `x-slopdogs-antwort: bytes`. */
+    readonly antwort?: 'text' | 'bytes';
+    /** Mit `antwort: 'bytes'`: groesster Rumpf in Bytes (1..8 MB, Standard 5 MB). */
+    readonly maxBytes?: number;
 }
+
+/** Kopfzeile, mit der der Server einen Rumpf aus rohen Bytes markiert (Wert `bytes`, SlopDogs-Server 0.15.0). */
+export const TELEGRAM_ANTWORT_KOPF = 'x-slopdogs-antwort';
 
 /** Wie `ISchluessel` (core 0.3.6): nie der Klartext, nur `fetch` mit Platzhalter. */
 export interface TelegramSchluessel {

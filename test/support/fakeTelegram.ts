@@ -81,14 +81,19 @@ export class FakeBotApi {
     readonly aufrufe: ApiAufruf[] = [];
     /** Je Methode: Antwort-Status und -JSON; fehlt sie, `{ ok: true, result: true }`. */
     readonly antworten = new Map<string, { status: number; json: unknown }>();
-    /** Diese Methoden werfen beim fetch. */
+    /** Diese Methoden werfen beim fetch (`download` fuer den Datei-Abruf). */
     readonly werfen = new Set<string>();
+    /** Dateien hinter `/file/bot<token>/<file_path>`; fehlt ein Pfad, antwortet die Attrappe 404. */
+    readonly dateien = new Map<string, Uint8Array>();
 
     readonly fetch = (async (eingabe: string | URL | Request, init?: RequestInit): Promise<Response> => {
         const url = String(eingabe);
+        const datei = /^https:\/\/api\.telegram\.org\/file\/bot([^/]+)\/(.+)$/.exec(url);
+        if (datei) return this.lieferDatei(url, decodeURIComponent(datei[1]), datei[2], init);
         const m = /^https:\/\/api\.telegram\.org\/bot([^/]+)\/([A-Za-z]+)$/.exec(url);
         if (!m) throw new Error(`FakeBotApi: unerwartete URL ${url}`);
-        const [, token, methode] = m;
+        const [, kodiert, methode] = m;
+        const token = decodeURIComponent(kodiert);
         this.aufrufe.push({
             url,
             methode,
@@ -104,6 +109,14 @@ export class FakeBotApi {
         };
         return new Response(JSON.stringify(a.json), { status: a.status, headers: { 'content-type': 'application/json' } });
     }) as typeof fetch;
+
+    private lieferDatei(url: string, token: string, pfad: string, init?: RequestInit): Response {
+        this.aufrufe.push({ url, methode: 'download', token, koerper: { pfad }, redirect: init?.redirect, signal: !!init?.signal });
+        if (this.werfen.has('download')) throw new TypeError(`fetch failed: ${url}`);
+        const bytes = this.dateien.get(pfad);
+        if (!bytes) return new Response(`{"ok":false,"description":"Not Found: ${url}"}`, { status: 404 });
+        return new Response(bytes, { status: 200, headers: { 'content-type': 'application/octet-stream' } });
+    }
 
     aufrufeVon(methode: string): ApiAufruf[] {
         return this.aufrufe.filter((a) => a.methode === methode);
@@ -249,6 +262,80 @@ export function fakeKontext(
                     const a = teil.antwort?.(aufruf, aufrufe.length) ?? { status: 200, json: { ok: true, result: { message_id: 1 } } };
                     if (a === 'wirft') throw Object.assign(new Error('schluessel_fehler'), { name: 'SchluesselFehler', code: 'netz' });
                     return new Response(JSON.stringify(a.json), { status: a.status, headers: { 'content-type': 'application/json' } });
+                },
+            };
+        },
+    };
+    return { kontext, zaehler, aufrufe };
+}
+
+/**
+ * Ein Lauf-Kontext, dessen `schluessel.fetch` den Server (0.15.0) nachbildet: setzt das Token fuer `{{key:telegram-bot}}`
+ * URL-kodiert ein, ruft die Bot-API-Attrappe, deckelt den Rumpf (5 MB, mit `antwort: 'bytes'` bis `maxBytes`), ersetzt
+ * das Token im Rumpf und liefert die Bytes als Rumpf mit Marke `x-slopdogs-antwort: bytes`. Fehler tragen wie beim Server
+ * nur feste Texte. `alt`: ein Server vor 0.15.0 (kennt `antwort` nicht, liefert Text ohne Marke). `wirft`: der Download
+ * scheitert mit einem Netzfehler. `halt`: der Download wartet darauf (gleichzeitige Abrufe).
+ */
+export function serverKontext(
+    api: FakeBotApi,
+    token: string,
+    teil: { alt?: boolean; wirft?: boolean; halt?: Promise<void> } = {},
+): FakeKontext {
+    const zaehler = { schluessel: 0, eigenerLauf: 0 };
+    const aufrufe: SchluesselAufruf[] = [];
+    const name = 'schluessel.fetch (telegram-bot)';
+    const ersatz = Buffer.from('[redacted:key]');
+    const ohneToken = (b: Buffer): Buffer => {
+        const teile: Buffer[] = [];
+        let ab = 0;
+        for (let i = b.indexOf(token); i >= 0; i = b.indexOf(token, ab)) {
+            teile.push(b.subarray(ab, i), ersatz);
+            ab = i + token.length;
+        }
+        teile.push(b.subarray(ab));
+        return Buffer.concat(teile);
+    };
+    const kontext: TelegramLaufKontext = {
+        nutzerId: 'alice',
+        anonym: false,
+        persoenlich: false,
+        eigenerLauf: async () => {
+            zaehler.eigenerLauf++;
+            return null;
+        },
+        schluessel: async (alias: string) => {
+            zaehler.schluessel++;
+            if (alias !== 'telegram-bot') return null;
+            return {
+                art: 'apiKey' as const,
+                alias,
+                herkunft: 'eigener' as const,
+                fingerabdruck: 'ab12',
+                fetch: async (url: string, init?: TelegramSchluesselAnfrage) => {
+                    aufrufe.push({ url, init });
+                    if (url.split('{{key:telegram-bot}}').length !== 2) throw new Error(`${name}: use exactly the placeholder`);
+                    const roh = !teil.alt && init?.antwort === 'bytes';
+                    const max = roh ? (init?.maxBytes ?? 5 * 1024 * 1024) : 5 * 1024 * 1024;
+                    if (roh && teil.wirft) throw new Error(`${name} failed: network_error`);
+                    if (roh && teil.halt) await teil.halt;
+                    let antwort: Response;
+                    try {
+                        antwort = await api.fetch(url.replace('{{key:telegram-bot}}', encodeURIComponent(token)), {
+                            method: init?.method ?? 'GET',
+                            headers: init?.headers,
+                            body: init?.body,
+                            redirect: 'error',
+                            signal: init?.signal,
+                        });
+                    } catch {
+                        throw new Error(`${name} failed: network_error`);
+                    }
+                    const bytes = Buffer.from(await antwort.arrayBuffer());
+                    if (bytes.byteLength > max) throw new Error(`${name} failed: response_too_large`);
+                    const sauber = ohneToken(bytes);
+                    return roh
+                        ? new Response(sauber, { status: antwort.status, headers: { 'x-slopdogs-antwort': 'bytes' } })
+                        : new Response(sauber.toString('utf8'), { status: antwort.status, headers: antwort.headers });
                 },
             };
         },

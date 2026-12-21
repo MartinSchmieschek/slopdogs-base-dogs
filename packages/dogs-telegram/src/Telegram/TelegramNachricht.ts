@@ -15,7 +15,8 @@
  */
 
 import { Dog, IHuntingSeason, type IHuntingDog } from '@martinschmieschek/slopdogs-core';
-import { TelegramLaufPruefung, TELEGRAM_EINRICHTEN_PFAD, type TelegramEigenerLauf, type TelegramLaufGrund } from './eigenerLauf';
+import { TelegramLaufPruefung, TELEGRAM_EINRICHTEN_PFAD, type TelegramLaufGrund } from './eigenerLauf';
+import { eigenerTelegramSchluessel } from './eigenerSchluessel';
 import { TelegramNachrichtInhalt } from './nachricht';
 import { TelegramNachrichtPact } from './pacts';
 import { TELEGRAM_PLUGIN } from './plugin';
@@ -139,7 +140,7 @@ export class TelegramVersand {
         if (typeof inhalt === 'string') return TelegramVersand.nicht(inhalt);
         const chats = await lauf.ablage.chatIds();
         if (chats.length === 0) return TelegramVersand.nicht('kein_chat');
-        const schluessel = await TelegramVersand.eigenerSchluessel(lauf);
+        const schluessel = await eigenerTelegramSchluessel(lauf);
         if (!schluessel) return TelegramVersand.nicht('kein_schluessel');
         if (!lauf.zugang.sendeLimit.nimm(lauf.nutzerId, chats.length)) return TelegramVersand.nicht('ratenlimit');
         let an = 0;
@@ -147,17 +148,6 @@ export class TelegramVersand {
         const fehler = chats.length - an;
         if (an === 0) return TelegramVersand.nicht('telegram_fehler');
         return { gesendet: true, an, ...(fehler > 0 ? { fehler } : {}) };
-    }
-
-    /** Nur der eigene Schluessel des Ausfuehrenden; ein freigegebener des Kennel-Besitzers zaehlt nicht. */
-    private static async eigenerSchluessel(lauf: TelegramEigenerLauf): Promise<TelegramSchluessel | null> {
-        if (typeof lauf.kontext.schluessel !== 'function') return null;
-        try {
-            const s = await lauf.kontext.schluessel(TELEGRAM_ALIAS);
-            return s && s.herkunft === 'eigener' ? s : null;
-        } catch {
-            return null;
-        }
     }
 
     private static async sendeAn(schluessel: TelegramSchluessel, rumpf: string): Promise<boolean> {

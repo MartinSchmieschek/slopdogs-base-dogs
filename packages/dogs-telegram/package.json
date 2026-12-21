@@ -1,7 +1,7 @@
 {
   "name": "@martinschmieschek/slopdogs-dogs-telegram",
-  "version": "0.1.0",
-  "description": "Telegram-Bot des Nutzers: Key-Eintrag telegram-bot, Einrichtungsseite, Webhook-Eingang mit Chat-Allowlist und die Base-Dogs TelegramNachricht und TelegramEingang (Plugin `telegram`)",
+  "version": "0.2.0",
+  "description": "Telegram-Bot des Nutzers: Key-Eintrag telegram-bot, Einrichtungsseite, Webhook-Eingang mit Chat-Allowlist und die Base-Dogs TelegramNachricht, TelegramEingang und TelegramDatei (Plugin `telegram`)",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "exports": {
