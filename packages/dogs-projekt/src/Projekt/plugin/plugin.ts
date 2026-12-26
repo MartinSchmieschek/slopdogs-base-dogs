@@ -10,7 +10,8 @@
  *     `anmeldung: 'pflicht'` und nur Browser-Sitzung; sie rufen nur `host.projekte`, den Rest rechnet der Server
  *   - systemKennel: `projekt-beispiel` (Lead `ProjektBeispiel`), eine feste Beispielseite; fehlt der Dog in der Config, legt
  *     der Server ihn nicht an
- * Keine Werkzeuge, kein Speicher, keine Ablage.
+ *   - werkzeuge (MCP, Actions): projekt_liste, projekt_anlegen, projekt_umbenennen, projekt_binden, projekt_loesen
+ * Kein Speicher, keine Ablage.
  */
 
 import {
@@ -21,6 +22,7 @@ import {
     type ProjektPluginSystemKennel,
 } from '../typen';
 import { ProjektRouten } from './routen';
+import { projektWerkzeuge } from './werkzeuge';
 
 /** Name des Plugins: `/api/projekt`, `funktionen.projekt` in `/api/health`. */
 export const PROJEKT_PLUGIN_NAME = 'projekt';
@@ -36,7 +38,7 @@ export const PROJEKT_BEISPIEL_KENNEL: ProjektPluginSystemKennel = Object.freeze(
 
 /** Baut die Instanz. */
 export function erzeugeProjektPlugin(host: ProjektPluginHost): ProjektPluginInstanz {
-    return { routen: new ProjektRouten(host).liste(), systemKennel: PROJEKT_BEISPIEL_KENNEL };
+    return { routen: new ProjektRouten(host).liste(), werkzeuge: projektWerkzeuge(host), systemKennel: PROJEKT_BEISPIEL_KENNEL };
 }
 
 /** `static plugin` an `ProjektDog`. */

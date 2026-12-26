@@ -157,7 +157,7 @@ export class ProjektBeispielSeite {
             '<h2>What your AI reads</h2><p>A project kennel answers in plain text. This is the answer to “what is waiting for me?”:</p>' +
             `<pre>${sicher(text)}</pre>` +
             '<h2>Start your own</h2><ol><li>Tell your AI, connected to SlopDogs: <q>Create a private kennel with base:ProjektDog first and base:BodyRetriever second.</q></li>' +
-            '<li>On your account page, open the tab “Projects”, create a project and bind that kennel to it. You do this once per project.</li>' +
+            '<li>Then: <q>Create a project and bind the kennel to it.</q> Your AI does both, you need no settings page. Who may do what, and deleting a project, stay with you: account page, tab “Projects”.</li>' +
             '<li>Tell your AI what you want to achieve. It writes questions and tasks into the project, you answer, approve and accept.</li></ol>' +
             '<p class="leise">The project only holds entries, their state and their history. Pages that show it, such as comparisons or plans, are kennels of their own and are linked from the entry they belong to.</p>' +
             '</main></body></html>'
