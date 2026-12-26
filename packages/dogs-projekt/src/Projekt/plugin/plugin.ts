@@ -8,18 +8,35 @@
  *
  *   - routen: unter /api/projekt (Liste, Anlegen, Sicht, Einstellen, Binden, Neu binden, Loesen, Loeschen) — alle
  *     `anmeldung: 'pflicht'` und nur Browser-Sitzung; sie rufen nur `host.projekte`, den Rest rechnet der Server
- * Keine Werkzeuge, kein System-Kennel, kein Speicher, keine Ablage.
+ *   - systemKennel: `projekt-beispiel` (Lead `ProjektBeispiel`), eine feste Beispielseite; fehlt der Dog in der Config, legt
+ *     der Server ihn nicht an
+ * Keine Werkzeuge, kein Speicher, keine Ablage.
  */
 
-import { PROJEKT_PLUGIN_VERSION, type ProjektDogPlugin, type ProjektPluginHost, type ProjektPluginInstanz } from '../typen';
+import {
+    PROJEKT_PLUGIN_VERSION,
+    type ProjektDogPlugin,
+    type ProjektPluginHost,
+    type ProjektPluginInstanz,
+    type ProjektPluginSystemKennel,
+} from '../typen';
 import { ProjektRouten } from './routen';
 
 /** Name des Plugins: `/api/projekt`, `funktionen.projekt` in `/api/health`. */
 export const PROJEKT_PLUGIN_NAME = 'projekt';
 
+/** Der Beispiel-Kennel: der Server legt ihn beim Start ohne Besitzer an, wenn er fehlt. */
+export const PROJEKT_BEISPIEL_KENNEL: ProjektPluginSystemKennel = Object.freeze({
+    id: 'projekt-beispiel',
+    name: 'Example project',
+    beschreibung:
+        'What a project looks like: open questions, a dropped attempt, work waiting for acceptance, and how to start your own. Fixed sample data.',
+    dogIds: Object.freeze(['base:ProjektBeispiel']),
+});
+
 /** Baut die Instanz. */
 export function erzeugeProjektPlugin(host: ProjektPluginHost): ProjektPluginInstanz {
-    return { routen: new ProjektRouten(host).liste() };
+    return { routen: new ProjektRouten(host).liste(), systemKennel: PROJEKT_BEISPIEL_KENNEL };
 }
 
 /** `static plugin` an `ProjektDog`. */
