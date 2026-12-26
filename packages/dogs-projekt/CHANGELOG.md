@@ -1,5 +1,12 @@
 # @martinschmieschek/slopdogs-dogs-projekt
 
+## 0.3.0
+
+### Minor Changes
+
+- Tools for the user's AI (MCP and Actions): `projekt_liste` (with `pid`: one project and its bound kennels), `projekt_anlegen`, `projekt_umbenennen`, `projekt_binden` (`erneuern: true` renews a dead binding), `projekt_loesen`. They need a signed-in user and call `host.projekte`, so the server checks the same roles, kennel rights and limits as for the account page. `projekt_binden` passes `nurEigenerPrivater` (server 0.17.0 or newer): only an own, private, unshared kennel, no listeners. Settings, deleting and every binding that shares the project stay on the website. Answers carry no user ids. The project history records these changes like changes on the website.
+- `ProjektBeispiel`: "Start your own" no longer sends you to a settings page.
+
 ## 0.2.0
 
 ### Minor Changes

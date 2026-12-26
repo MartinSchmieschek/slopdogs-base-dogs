@@ -130,7 +130,10 @@ export interface ProjektSicht {
 export type ProjektVerwaltungsErgebnis<T> =
     { readonly ok: true; readonly daten: T } | { readonly ok: false; readonly fehler: ProjektFehler | 'zu_viele'; readonly text: string };
 
-/** Wie `IPluginProjekte`: die Verwaltung, die der Server nur diesem Plugin gibt. Jede Rolle rechnet der Server. */
+/**
+ * Wie `IPluginProjekte`: die Verwaltung, die der Server nur diesem Plugin gibt. Jede Rolle rechnet der Server. `nurEigenerPrivater`
+ * (Server ab 0.17.0, nur die Werkzeuge setzen es): nur ein eigener, privater, ungeteilter Kennel, kein Lauscher.
+ */
 export interface IPluginProjekte {
     liste(nutzerId: string): Promise<ProjektVerwaltungsErgebnis<readonly ProjektListenEintrag[]>>;
     anlegen(nutzerId: string, e: { titel: string }): Promise<ProjektVerwaltungsErgebnis<{ pid: string }>>;
@@ -143,9 +146,14 @@ export interface IPluginProjekte {
     binden(
         nutzerId: string,
         pid: string,
-        e: { kennel: string; art: ProjektBindungsArt; arten?: readonly string[] | null },
+        e: { kennel: string; art: ProjektBindungsArt; arten?: readonly string[] | null; nurEigenerPrivater?: boolean },
     ): Promise<ProjektVerwaltungsErgebnis<ProjektSicht>>;
-    neuBinden(nutzerId: string, pid: string, kennel: string): Promise<ProjektVerwaltungsErgebnis<ProjektSicht>>;
+    neuBinden(
+        nutzerId: string,
+        pid: string,
+        kennel: string,
+        e?: { nurEigenerPrivater?: boolean },
+    ): Promise<ProjektVerwaltungsErgebnis<ProjektSicht>>;
     loesen(nutzerId: string, pid: string, kennel: string): Promise<ProjektVerwaltungsErgebnis<ProjektSicht>>;
     loeschen(nutzerId: string, pid: string, titel: string): Promise<ProjektVerwaltungsErgebnis<{ geloescht: true }>>;
 }
@@ -202,8 +210,24 @@ export interface ProjektPluginSystemKennel {
     readonly dogIds: readonly string[];
 }
 
-/** Wie `IPluginInstanz` (nur Routen und System-Kennel). */
+/** Wie `PluginWerkzeugErgebnis`. */
+export type ProjektPluginWerkzeugErgebnis =
+    { readonly ok: true; readonly daten: unknown } | { readonly ok: false; readonly fehler: string };
+
+/** Wie `PluginWerkzeug` (MCP und Actions). */
+export interface ProjektPluginWerkzeug {
+    readonly name: string;
+    readonly description: string;
+    readonly inputSchema: Readonly<Record<string, unknown>>;
+    behandle(
+        args: Readonly<Record<string, unknown>>,
+        aufrufer: { readonly nutzerId: string | null },
+    ): Promise<ProjektPluginWerkzeugErgebnis>;
+}
+
+/** Wie `IPluginInstanz` (Routen, Werkzeuge und System-Kennel). */
 export interface ProjektPluginInstanz {
+    readonly werkzeuge?: readonly ProjektPluginWerkzeug[];
     readonly routen?: readonly ProjektPluginRoute[];
     readonly systemKennel?: ProjektPluginSystemKennel;
 }
