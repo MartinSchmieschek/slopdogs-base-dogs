@@ -194,9 +194,18 @@ export interface ProjektPluginRoute {
     behandle(anfrage: ProjektPluginAnfrage): Promise<ProjektPluginAntwort>;
 }
 
-/** Wie `IPluginInstanz` (nur Routen). */
+/** Wie `PluginSystemKennel` (core): Base-Dogs als `base:<Klasse>`, der erste ist der Lead. */
+export interface ProjektPluginSystemKennel {
+    readonly id: string;
+    readonly name: string;
+    readonly beschreibung: string;
+    readonly dogIds: readonly string[];
+}
+
+/** Wie `IPluginInstanz` (nur Routen und System-Kennel). */
 export interface ProjektPluginInstanz {
     readonly routen?: readonly ProjektPluginRoute[];
+    readonly systemKennel?: ProjektPluginSystemKennel;
 }
 
 // ---------------------------------------------------------------------------------------------------------------

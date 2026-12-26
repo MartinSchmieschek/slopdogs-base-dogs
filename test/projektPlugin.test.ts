@@ -102,7 +102,8 @@ test('Plugin: Name, Version, am Dog, genau die Routen aus der Spezifikation, all
     }
     const inst = erzeugeProjektPlugin({ log: () => {} });
     assert.equal((inst as Record<string, unknown>).werkzeuge, undefined);
-    assert.equal((inst as Record<string, unknown>).systemKennel, undefined);
+    assert.deepEqual(inst.systemKennel?.dogIds, ['base:ProjektBeispiel']);
+    assert.equal(inst.systemKennel?.id, 'projekt-beispiel');
     assert.equal((inst as Record<string, unknown>).ablage, undefined);
 });
 

@@ -1,5 +1,12 @@
 # @martinschmieschek/slopdogs-dogs-projekt
 
+## 0.2.0
+
+### Minor Changes
+
+- `ProjektBeispiel`: a fixed example page for projects (sample entries, the text `ProjektDog` would answer, how to start your own). Pure, cache class `static`; reads and writes no project, needs no login.
+- Plugin `projekt` brings the system kennel `projekt-beispiel` (lead `base:ProjektBeispiel`). The server creates it at start when it is missing; without `ProjektBeispiel` in the config it is skipped with a warning. `ProjektDog` is unchanged.
+
 ## 0.1.0
 
 ### Minor Changes
