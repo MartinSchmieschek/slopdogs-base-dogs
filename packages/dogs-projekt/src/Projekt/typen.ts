@@ -198,6 +198,10 @@ export interface ProjektWorkerUebersicht {
         readonly titel: string;
         readonly stufe: number | null;
         readonly braucht: readonly string[];
+        /** Es gibt passende Worker, aber keiner hat sich in den letzten 24 h gemeldet. */
+        readonly still: boolean;
+        /** Eine Frage an die Recherche, keine Aufgabe. */
+        readonly recherche: boolean;
     }[];
 }
 
