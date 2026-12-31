@@ -43,10 +43,13 @@ const AUFTRAG: Readonly<Record<ProjektWorkerRolle, string>> = {
     bauen:
         'Build exactly this approved task and nothing beyond it. Result "done", "questions" if you need a decision, or "failed". ' +
         'The report is the handover: what you made, where it is, how you checked it, what stays open. ' +
+        'State only results you have seen; if you could not run something, say so. ' +
         `Other computers cannot see your files: put text and code of up to ${WORKER_BEFUND_MAX} characters into the report itself, anything ` +
         'larger where others can reach it (a git branch, for example), with its address. Another worker must be able to go on from the report alone.',
     pruefen:
         'Review the result of another worker against the task. Change nothing. Result "ok" or "objection". ' +
+        'Do not believe what the report claims: go through every requirement and every example yourself, step by step, with the work exactly ' +
+        'as it stands, also with empty and unusual input. ' +
         'The report says what you checked and what is wrong. A person accepts the work, not you.',
 };
 
@@ -148,7 +151,7 @@ export function auftragAlsText(s: ProjektWorkerAuftrag): string {
         teil('Your briefing', s.einweisung),
         alsProjekttext(projekt.filter(Boolean).join('\n')),
         `\n## Hand in\nCall deliver_work with task ${s.knoten}, result ${ergebnisse.map((e) => `"${e}"`).join(' or ')}, and report` +
-            `${HINWEIS[s.zweck]}. Write in the language of the task. ` +
+            `${HINWEIS[s.zweck]}. An answer in the chat reaches nobody: only deliver_work counts. Write in the language of the task. ` +
             `The piece is yours until ${new Date(s.bis).toISOString()}; if it takes longer, call extend_work before that.`,
     ]
         .filter(Boolean)
@@ -173,6 +176,8 @@ export const WORKER_MODELLE: readonly WorkerModell[] = [
     { name: 'Gemini Flash', stufe: 2 },
     { name: 'DeepSeek', stufe: 2 },
     { name: 'Qwen Coder', stufe: 2 },
+    { name: 'GLM', stufe: 2 },
+    { name: 'Nemotron', stufe: 1 },
     { name: 'Local model', stufe: 1 },
 ];
 
@@ -191,6 +196,10 @@ export const WORKER_START =
 export const WORKER_DIENST =
     'Fetch work with fetch_work and wait 45, do it, hand it in with deliver_work, and repeat. ' + 'Stop after 80 empty answers in a row.';
 
+/** Was ein Programm liest, geht an den Anbieter seines Modells. */
+const ORDNER =
+    'It can read everything in the folder you start it in, and what it reads goes to the provider of its model; without files to work on, take an empty folder';
+
 /** Fertige Zeilen je Programm, mit dem Schluessel darin: nur fuer die Antwort, die ihn erzeugt hat. */
 export function workerEinrichtung(basis: string, schluessel: string): WorkerEinrichtung[] {
     const url = `${basis.replace(/\/+$/, '')}${WORKER_MCP_PFAD}`;
@@ -198,12 +207,12 @@ export function workerEinrichtung(basis: string, schluessel: string): WorkerEinr
     return [
         {
             programm: 'Claude Code',
-            hinweis: 'Run in the folder the worker may work in:',
+            hinweis: `Run in the folder the worker may work in. ${ORDNER}:`,
             text: `claude mcp add --transport http slopdogs-worker ${url} --header "Authorization: ${kopf}"`,
         },
         {
             programm: 'OpenCode',
-            hinweis: 'Put into ~/.config/opencode/opencode.json, not into a project you share:',
+            hinweis: `Put into ~/.config/opencode/opencode.json, not into a project you share. ${ORDNER}:`,
             text: JSON.stringify(
                 {
                     $schema: 'https://opencode.ai/config.json',
@@ -212,6 +221,14 @@ export function workerEinrichtung(basis: string, schluessel: string): WorkerEinr
                 null,
                 2,
             ),
+        },
+        {
+            programm: 'OpenCode with a free model',
+            hinweis:
+                'After the step above, no account needed. The free models change often, and a name that is gone only says "Unexpected server error": ' +
+                'the first line lists the current ones. Their providers may use what they get, so nothing confidential. ' +
+                'If it shows nothing for minutes, the free allowance is probably used up (add --print-logs to see it); go on later or with another provider:',
+            text: `opencode models opencode\nopencode run -m opencode/NAME-FROM-THE-LIST "${WORKER_START}"`,
         },
         {
             programm: 'Any other program',

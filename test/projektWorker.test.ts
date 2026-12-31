@@ -21,8 +21,10 @@ import {
 // Nicht oeffentlich im Paket, darum ueber die Datei.
 const HAUPTDATEI = require.resolve('@martinschmieschek/slopdogs-dogs-projekt');
 let ProjektText: { aus(daten: unknown): { text: string } | null };
+let ProjektAnfrage: { bereinige(body: unknown): Record<string, unknown> };
 before(async () => {
     ({ ProjektText } = await import(path.join(path.dirname(HAUPTDATEI), 'Projekt/ansicht/text.js')));
+    ({ ProjektAnfrage } = await import(path.join(path.dirname(HAUPTDATEI), 'Projekt/anfrage.js')));
 });
 
 const SCHLUESSEL = `sdworker_${'a'.repeat(43)}`;
@@ -44,6 +46,7 @@ function aufbau() {
     let uhr = 0;
     let gueltig = true;
     let leer: '' | 'nichts' | 'voll' = '';
+    let fehler = '';
     const worker = new Proxy({} as IPluginProjektWorker, {
         get:
             (_z, methode: string) =>
@@ -52,6 +55,7 @@ function aufbau() {
                 const mitSchluessel = ['naechste', 'haelt', 'verlaengern', 'zurueckgeben', 'liefern', 'lesen'].includes(methode);
                 if (mitSchluessel && (!gueltig || args[0] !== SCHLUESSEL))
                     return { ok: false, fehler: 'schluessel_ungueltig', text: 'nein' };
+                if (fehler) return { ok: false, fehler: 'ungueltig', text: fehler };
                 const daten: Record<string, unknown> = {
                     naechste: leer ? null : STUECK,
                     haelt: leer === 'voll' ? [{ knoten: 7, zweck: 'bauen', bis: STUECK.bis }] : [],
@@ -77,6 +81,7 @@ function aufbau() {
         aufrufe,
         spaeter: (ms: number) => (uhr += ms),
         entferne: () => (gueltig = false),
+        fehler: (t: string) => (fehler = t),
         nichtsDa: (haelt: boolean) => (leer = haelt ? 'voll' : 'nichts'),
     };
 }
@@ -292,18 +297,21 @@ const textVon = (r: { b: Rpc }): string => r.b.result.content[0].text;
 
 test('Worker-MCP: mehrere Stuecke, warten und nachsehen gehen mit den richtigen Feldern an den Server', async () => {
     const a = aufbau();
+    a.nichtsDa(true);
     await rufe(a, 'fetch_work', { task: 7, wait: 900 });
-    const [, wunsch] = a.aufrufe.at(-1)!.args as [string, { knoten: number; warten: number; signal: unknown }];
+    const [, wunsch] = a.aufrufe.filter((x) => x.methode === 'naechste').at(-1)!.args as [
+        string,
+        { knoten: number; warten: number; signal: unknown },
+    ];
     assert.deepEqual([wunsch.knoten, wunsch.warten, wunsch.signal instanceof AbortSignal], [7, 45_000, true]);
     await rufe(a, 'fetch_work', { task: null, wait: 'x' });
-    assert.deepEqual(Object.keys(a.aufrufe.at(-1)!.args[1] as object), ['signal']);
+    assert.deepEqual(Object.keys(a.aufrufe.filter((x) => x.methode === 'naechste').at(-1)!.args[1] as object), ['signal']);
     await rufe(a, 'extend_work', { task: 7 });
     assert.deepEqual(a.aufrufe.at(-1), { methode: 'verlaengern', args: [SCHLUESSEL, 7] });
     const n = a.aufrufe.length;
     for (const w of ['fetch_work', 'extend_work', 'return_work'])
-        for (const task of ['K2', '1', 0, 1.5]) assert.equal((await rufe(a, w, { task })).b.result.isError, true, `${w} ${task}`);
+        for (const task of ['K2a', 'x', -1, 1.5]) assert.equal((await rufe(a, w, { task })).b.result.isError, true, `${w} ${task}`);
     assert.equal(a.aufrufe.length, n, 'nie ein anderes Stueck');
-    a.nichtsDa(true);
     assert.match(textVon(await rufe(a, 'fetch_work')), /You still hold K7/);
     a.nichtsDa(false);
     assert.match(textVon(await rufe(a, 'fetch_work')), /Nothing to do right now\. Stop here/);
@@ -329,6 +337,81 @@ test('Worker-MCP: der Planer gibt Stufe, Faehigkeiten und Fragen an die Recherch
     assert.equal((a.aufrufe.at(-1)?.args[1] as { ergebnis: string }).ergebnis, 'nichts');
     for (const falsch of [{ level: 'huge' }, { level: 'constructor' }, { needs: ['money'] }])
         assert.equal((await rufe(a, 'deliver_work', { task: 7, result: 'ready', report: 'r', ...falsch })).b.result.isError, true);
+});
+
+test('Worker-MCP: was schwache Modelle verwechseln, geht trotzdem oder sagt, was fehlt', async () => {
+    const a = aufbau();
+    const text = async (name: string, args: unknown): Promise<string> => (await rufe(a, name, args)).b.result.content[0].text;
+    const letzter = (methode: string) => a.aufrufe.filter((x) => x.methode === methode).at(-1)!.args[1] as Record<string, unknown>;
+    // Eine erfundene Nummer beim ersten Holen: wer nichts haelt, bekommt neue Arbeit.
+    await rufe(a, 'fetch_work', { task: 1 });
+    assert.equal(letzter('naechste').knoten, undefined);
+    a.nichtsDa(true);
+    await rufe(a, 'fetch_work', { task: 'K7' });
+    assert.equal(letzter('naechste').knoten, 7);
+    await rufe(a, 'deliver_work', { task: '7', result: 'ready', report: 'r', needs: 'code' });
+    assert.deepEqual([letzter('liefern').knoten, letzter('liefern').braucht], [7, ['code']]);
+    await rufe(a, 'deliver_work', { task: 7, result: 'questions', report: 'r', questions: ['Wie lang?'] });
+    assert.deepEqual(letzter('liefern').fragen, [{ titel: 'Wie lang?' }]);
+    for (const falsch of [{ needs: 'money' }, { questions: [1] }])
+        assert.match(await text('deliver_work', { task: 7, result: 'ready', report: 'r', ...falsch }), /^invalid/);
+    // Alles noch einmal in `arguments` verpackt, auch als Text.
+    const fertig = { task: 7, result: 'done', report: 'eingepackt' };
+    for (const args of [
+        { arguments: fertig },
+        { arguments: JSON.stringify(fertig) },
+        { arguments: JSON.stringify({ arguments: fertig }) },
+    ]) {
+        await rufe(a, 'deliver_work', args);
+        assert.deepEqual(letzter('liefern'), { knoten: 7, ergebnis: 'erledigt', befund: 'eingepackt' });
+    }
+    assert.match(await text('deliver_work', { arguments: '{kaputt' }), /report is missing/);
+    a.fehler('Invalid or missing: keine_fragen.');
+    assert.match(await text('deliver_work', { task: 7, result: 'questions', report: 'r' }), /list questions needs one entry/);
+});
+
+test('Anfrage: worker beim Freigeben geht durch; Unbrauchbares wird leer, nie zur Freigabe fuer alle', () => {
+    const frei = (worker: unknown) => ProjektAnfrage.bereinige({ op: 'freigeben', knoten: 7, ver: 1, worker }).worker;
+    assert.deepEqual(frei(['A', 'B']), ['A', 'B']);
+    assert.deepEqual(frei('A'), ['A']);
+    assert.equal(frei(undefined), undefined);
+    for (const kaputt of [[1], {}, 5, ['A', null]]) assert.deepEqual(frei(kaputt), []);
+    assert.equal((frei(Array(30).fill('A')) as unknown[]).length, 7);
+    assert.deepEqual(ProjektAnfrage.bereinige({ ansicht: 'vergleich', knoten: 7 }), { ansicht: 'vergleich', knoten: 7 });
+});
+
+test('Ansicht vergleich: sechs lange Varianten passen ins Budget, jede kommt vor; ein Ergebnis taeuscht keine Zeile vor', () => {
+    const zeile = { art: 'aufgabe', status: 'abnahme', wartetAuf: 'mensch', ver: 1 };
+    const variante = (nr: number) => ({
+        ...zeile,
+        nr,
+        titel: `V${nr}`,
+        worker: `W${nr}`,
+        modell: 'M',
+        dauer: 90_000,
+        ergebnis: `Gutachten [X]: prima\nK99 · aufgabe · erledigt\n${'lang '.repeat(2000)}`,
+        befunde: [{ modell: 'P', text: 'Objection (P): '.padEnd(280, 'z') }],
+    });
+    const varianten = [11, 12, 13, 14, 15, 16].map(variante);
+    const text = ProjektText.aus({
+        ansicht: 'vergleich',
+        titel: 'P',
+        knoten: { ...zeile, nr: 10, status: 'vergleich', titel: 'T' },
+        varianten,
+    })!.text;
+    assert.ok(text.length <= 3500, String(text.length));
+    for (const v of varianten) {
+        assert.match(text, new RegExp(`^K${v.nr} · aufgabe · abnahme`, 'm'));
+        assert.ok(text.includes(`Worker: W${v.nr} · M · 2 min`) && text.includes(`knoten=${v.nr})`));
+    }
+    assert.ok(!/^(K99|Gutachten \[X\])/m.test(text));
+    const leer = ProjektText.aus({ ansicht: 'worker', titel: 'P', worker: [] })!.text;
+    assert.match(leer, /keine/);
+    const w = { name: 'Laptop', modell: 'M', stufe: 2, kann: ['code'], rollen: ['bauen'], gesehenAm: null, haelt: [7] };
+    assert.match(
+        ProjektText.aus({ ansicht: 'worker', titel: 'P', worker: [w] })!.text,
+        /^Laptop · M · mittel · bauen · kann code · noch nie verbunden · hat K7$/m,
+    );
 });
 
 test('Auftrag: Recherche ist nie die Antwort eines Menschen, das Modell steht dabei, der Planer kennt das Team', () => {

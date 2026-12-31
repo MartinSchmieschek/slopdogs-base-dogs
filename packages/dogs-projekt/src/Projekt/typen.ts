@@ -462,6 +462,37 @@ export interface ProjektVerlaufDaten {
     readonly fortsetzung: number | null;
 }
 
+/** Die Varianten eines Vergleichs nebeneinander (`vergleich`, nur ab editor). */
+export interface ProjektVergleichDaten {
+    readonly ansicht: 'vergleich';
+    readonly titel: string;
+    readonly knoten: ProjektZeile;
+    readonly varianten: readonly (ProjektZeile & {
+        /** Name des Workers; '' = er ist nicht mehr eingetragen. */
+        readonly worker: string;
+        readonly modell: string;
+        /** Vom Uebernehmen bis zum Ergebnis, ms. */
+        readonly dauer: number | null;
+        readonly ergebnis: string;
+        readonly befunde: readonly { readonly modell: string; readonly text: string }[];
+    })[];
+}
+
+/** Die Worker des Projekts (`worker`, nur ab editor): wen man beim Freigeben nennen kann. */
+export interface ProjektWorkerDaten {
+    readonly ansicht: 'worker';
+    readonly titel: string;
+    readonly worker: readonly {
+        readonly name: string;
+        readonly modell: string;
+        readonly stufe: number;
+        readonly kann: readonly string[];
+        readonly rollen: readonly string[];
+        readonly gesehenAm: number | null;
+        readonly haelt: readonly number[];
+    }[];
+}
+
 /**
  * Ergebnis einer Schreiboperation. `knoten`/`ver`/`status`/`wartetAuf` = der Knoten NACH der Operation (bei
  * `einwerfen`/`anlegen`/`eingang_uebernehmen` der neue Knoten); `ereignis` = Nr des (ersten) Ereignisses;
@@ -478,7 +509,8 @@ export interface ProjektSchreibDaten {
     readonly angelegt?: readonly number[];
 }
 
-export type ProjektDaten = ProjektListeDaten | ProjektDetailDaten | ProjektVerlaufDaten | ProjektSchreibDaten;
+export type ProjektDaten =
+    ProjektListeDaten | ProjektDetailDaten | ProjektVerlaufDaten | ProjektVergleichDaten | ProjektWorkerDaten | ProjektSchreibDaten;
 
 /**
  * `aktuell` bei `konflikt`: der Stand des Knotens, gegen den die Operation lief (`ver` ist die aktuelle Version).

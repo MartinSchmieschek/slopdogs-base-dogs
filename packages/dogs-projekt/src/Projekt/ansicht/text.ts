@@ -25,8 +25,10 @@ import {
     type ProjektPfadStueck,
     type ProjektSchreibDaten,
     type ProjektVerlaufDaten,
+    type ProjektVergleichDaten,
     type ProjektVersionVerweis,
     type ProjektWartetFortsetzung,
+    type ProjektWorkerDaten,
     type ProjektZaehler,
     type ProjektZeile,
 } from '../typen';
@@ -57,6 +59,10 @@ export class ProjektText {
                 return istObjekt(d.knoten) ? ProjektText.detail(d) : null;
             case 'verlauf':
                 return Array.isArray(d.ereignisse) ? ProjektText.verlauf(d) : null;
+            case 'vergleich':
+                return Array.isArray(d.varianten) && istObjekt(d.knoten) ? ProjektText.vergleich(d) : null;
+            case 'worker':
+                return Array.isArray(d.worker) ? ProjektText.worker(d) : null;
             case 'schreiben':
                 return Number.isInteger(d.knoten) ? { text: ProjektText.schreiben(d) } : null;
             default:
@@ -205,6 +211,45 @@ export class ProjektText {
         return teile.join(TRENNER);
     }
 
+    /** Jede Variante bekommt gleich viel Platz; ein gekuerztes Ergebnis nennt, wo es ganz steht. */
+    private static vergleich(d: ProjektVergleichDaten): ProjektTextErgebnis {
+        const kopf = `Vergleich ${ProjektText.zeile(d.knoten)}`;
+        const platz = Math.floor((PROJEKT_TEXT_BUDGET - kopf.length - SCHLUSS_PLATZ) / Math.max(1, d.varianten.length));
+        const teile = d.varianten.map((v) => {
+            const wer = [einzeilig(v.worker) || 'entfernt', v.modell ? einzeilig(v.modell) : '', v.dauer === null ? '' : dauer(v.dauer)];
+            const zeilen = [
+                `\n${ProjektText.zeile(v)}`,
+                `Worker: ${wer.filter(Boolean).join(TRENNER)}`,
+                ...v.befunde.map((b) => kuerze(`Gutachten${b.modell ? ` [${einzeilig(b.modell)}]` : ''}: ${einzeilig(b.text)}`, 140)),
+            ].join('\n');
+            const mehr = `… (ganz: ansicht=detail knoten=${v.nr})`;
+            const frei = platz - zeilen.length - mehr.length - 12;
+            const ergebnis = ohneSchlusswort(v.ergebnis).replace(/^(?=[ \t]*(?:Gutachten|Ergebnis)\b[^\n]*:)/gm, '| ');
+            if (!ergebnis) return zeilen;
+            return `${zeilen}\nErgebnis:\n${ergebnis.length > frei ? `${ergebnis.slice(0, Math.max(0, frei))}${mehr}` : ergebnis}`;
+        });
+        return { text: klemme([kopf, ...teile].join('\n')) };
+    }
+
+    private static worker(d: ProjektWorkerDaten): ProjektTextErgebnis {
+        const zeilen = d.worker.map((w) =>
+            [
+                einzeilig(w.name),
+                einzeilig(w.modell),
+                STUFEN[w.stufe] ?? String(w.stufe),
+                w.rollen.join(', '),
+                w.kann.length ? `kann ${w.kann.join(', ')}` : '',
+                w.gesehenAm === null ? 'noch nie verbunden' : `zuletzt vor ${dauer(Date.now() - w.gesehenAm)}`,
+                w.haelt.length ? `hat ${w.haelt.map((nr) => `K${nr}`).join(', ')}` : '',
+            ]
+                .filter(Boolean)
+                .join(TRENNER),
+        );
+        const { text, ausgelassen } = einpassen('Worker', zeilen);
+        if (!zeilen.length) return { text: `${text}\n(keine)` };
+        return ausgelassen > 0 ? { text: `${text}\n+${ausgelassen} weitere`, weitere: ausgelassen } : { text };
+    }
+
     private static verlauf(d: ProjektVerlaufDaten): ProjektTextErgebnis {
         const kopf = d.knoten ? `Verlauf K${d.knoten}` : 'Verlauf';
         const zeilen = d.ereignisse.map((e) => ProjektText.ereignis(e));
@@ -219,6 +264,18 @@ export class ProjektText {
             fortsetzung: { vor },
         };
     }
+}
+
+function kuerze(text: string, grenze: number): string {
+    return text.length <= grenze ? text : `${text.slice(0, grenze - 1)}…`;
+}
+
+/** Eine Dauer in der groebsten passenden Einheit. */
+function dauer(ms: number): string {
+    const min = Math.max(0, ms) / 60_000;
+    if (min < 1) return `${Math.round(min * 60)} s`;
+    if (min < 120) return `${Math.round(min)} min`;
+    return min < 2880 ? `${Math.round(min / 60)} h` : `${Math.round(min / 1440)} Tagen`;
 }
 
 /** Kopf und so viele Zeilen, wie ins Budget passen (mindestens eine); der Rest wird gezaehlt. */

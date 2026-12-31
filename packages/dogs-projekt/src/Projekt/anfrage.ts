@@ -23,7 +23,7 @@ const FELDER_JE_OP: Readonly<Record<string, readonly string[]>> = {
     erledigen: ['knoten', 'ver'],
     einwerfen: ['titel', 'kurz', 'text'],
     eingang_uebernehmen: ['knoten', 'ver', 'als', 'eltern'],
-    freigeben: ['knoten', 'ver', 'stufe'],
+    freigeben: ['knoten', 'ver', 'stufe', 'worker'],
     pruefen: ['knoten', 'ver', 'ergebnis', 'fragen', 'befund', 'stufe'],
     uebernehmen: ['knoten', 'ver'],
     fertig: ['knoten', 'ver', 'ergebnis', 'fragen', 'befund', 'versionen'],
@@ -41,6 +41,8 @@ const GRENZE_TEXT = 20000;
 const GRENZE_KENNUNG = 100;
 const GRENZE_FRAGEN = 10;
 const GRENZE_VERSIONEN = 10;
+/** Mehr Namen als der Server vergleicht (6): einer darueber reicht, damit er ablehnt statt still zu kuerzen. */
+const GRENZE_WORKER = 7;
 
 const GRENZE_JE_TEXTFELD: Readonly<Record<string, number>> = {
     titel: GRENZE_TITEL,
@@ -55,7 +57,7 @@ const WERTE_JE_FELD: Readonly<Record<string, readonly string[]>> = {
     art: ['bereich', 'aufgabe', 'frage', 'entscheidung', 'eingang'],
     als: ['frage', 'aufgabe'],
     ergebnis: ['bereit', 'fragen', 'erledigt', 'gescheitert'],
-    ansicht: ['ueberblick', 'wartet', 'knoten', 'detail', 'verlauf'],
+    ansicht: ['ueberblick', 'wartet', 'knoten', 'detail', 'verlauf', 'vergleich', 'worker'],
     auf: ['mensch', 'worker'],
 };
 
@@ -108,6 +110,7 @@ export class ProjektAnfrage {
         if (name in WERTE_JE_FELD) return typeof wert === 'string' && WERTE_JE_FELD[name].includes(wert) ? wert : undefined;
         if (name === 'fragen') return ProjektAnfrage.fragen(wert);
         if (name === 'versionen') return ProjektAnfrage.versionen(wert);
+        if (name === 'worker') return ProjektAnfrage.worker(wert);
         return kappe(wert, GRENZE_JE_TEXTFELD[name]);
     }
 
@@ -124,6 +127,13 @@ export class ProjektAnfrage {
             fragen.push(frage);
         }
         return fragen;
+    }
+
+    /** Namen von Workern. Unbrauchbares wird leer statt weggelassen: der Server lehnt ab, sonst gaelte die Freigabe fuer alle. */
+    private static worker(wert: unknown): unknown {
+        if (wert === undefined || wert === null) return undefined;
+        const liste: readonly unknown[] = Array.isArray(wert) ? wert : [wert];
+        return liste.every((n) => typeof n === 'string') ? liste.slice(0, GRENZE_WORKER).map((n) => kappe(n, GRENZE_KENNUNG)) : [];
     }
 
     private static versionen(wert: unknown): unknown {

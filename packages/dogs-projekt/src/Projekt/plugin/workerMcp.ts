@@ -47,10 +47,20 @@ const schema = (properties: Readonly<Record<string, unknown>> = {}, required: re
     ...(required.length ? { required } : {}),
 });
 
+/** Gruende des Servers, die ein Modell sonst nicht versteht. */
+const GRUND: Readonly<Record<string, string>> = {
+    keine_fragen:
+        'with "questions" the list questions needs one entry per question, each with a title. Questions written only into the report reach nobody.',
+    offene_fragen: 'a question on this task is still open, so it cannot be "ready". Hand in "questions" instead.',
+    fragen_bei_: 'questions only go with the result "questions".',
+};
+
 /** Ergebnis des Servers als Text; ein ungueltiger Schluessel ist kein Werkzeugfehler, sondern 401. */
 function text<T>(e: ProjektWorkerErgebnis<T>, form: (daten: T) => string): Antwort | 'schluessel' {
     if (e.ok) return { text: form(e.daten) };
-    return e.fehler === 'schluessel_ungueltig' ? 'schluessel' : { text: e.text, fehler: true };
+    if (e.fehler === 'schluessel_ungueltig') return 'schluessel';
+    const grund = Object.keys(GRUND).find((g) => e.text.includes(g));
+    return { text: grund ? `invalid: ${GRUND[grund]}` : e.text, fehler: true };
 }
 
 /** Wohin die Aufgabe nach dem Abliefern geht. */
@@ -83,7 +93,31 @@ const WEITER = { type: 'integer', description: 'to continue: the value from fort
 
 const WARTEN_MAX_S = 45;
 const STUECK = { type: 'integer', description: 'the number K… of a piece you hold; needed if you hold more than one' };
-const zahl = (wert: unknown): number | undefined => (typeof wert === 'number' && Number.isInteger(wert) ? wert : undefined);
+/** Manche Modelle verpacken alles noch einmal in `arguments`, auch als JSON-Text. Kein Werkzeug hat ein Feld, das so heisst. */
+function auspacken(args: unknown): Args {
+    let a: unknown = args;
+    for (let i = 0; i < 3; i++) {
+        if (typeof a === 'string') {
+            try {
+                a = JSON.parse(a);
+            } catch {
+                return {};
+            }
+        }
+        if (!objekt(a)) return {};
+        if (Object.keys(a).length !== 1 || !('arguments' in a)) return a;
+        a = a.arguments;
+    }
+    return objekt(a) ? a : {};
+}
+/** Auch "7" und "K7": manche Modelle schreiben Nummern als Text. */
+const zahl = (wert: unknown): number | undefined => {
+    const n = typeof wert === 'string' && /^\s*K?\d{1,9}\s*$/i.test(wert) ? Number(wert.replace(/\D/g, '')) : wert;
+    return typeof n === 'number' && Number.isInteger(n) ? n : undefined;
+};
+/** Eine Liste; ein einzelner Text gilt als Liste mit einem Eintrag. */
+const alsListe = (wert: unknown): readonly unknown[] =>
+    Array.isArray(wert) ? wert : typeof wert === 'string' && wert.trim() ? [wert] : [];
 
 /** `task` steht da, ist aber keine Nummer: nicht raten, sonst trifft es ein anderes Stueck. */
 const keineNummer = (args: Args): Antwort | null =>
@@ -109,11 +143,15 @@ const WERKZEUGE: readonly Werkzeug[] = [
             },
         }),
         tun: async (w, s, args, signal) => {
-            const falsch = keineNummer(args);
+            // 0 heisst hier: keine bestimmte.
+            const falsch = args.task === 0 ? null : keineNummer(args);
             if (falsch) return falsch;
-            const knoten = zahl(args.task);
+            const knoten = zahl(args.task) || undefined;
             const warten = Math.min(Math.max(0, zahl(args.wait) ?? 0), WARTEN_MAX_S) * 1000;
-            const e = await w.naechste(s, { ...(knoten ? { knoten } : {}), ...(warten ? { warten } : {}), signal });
+            // Schwache Modelle erfinden beim ersten Aufruf eine Nummer: wer nichts haelt, meint "neue Arbeit".
+            const halten = knoten ? await w.haelt(s) : null;
+            const wieder = halten?.ok && halten.daten.length === 0 ? undefined : knoten;
+            const e = await w.naechste(s, { ...(wieder ? { knoten: wieder } : {}), ...(warten ? { warten } : {}), signal });
             if (!e.ok || e.daten) return text(e, (a) => auftragAlsText(a!));
             return text(await w.haelt(s), (l) =>
                 l.length
@@ -181,19 +219,19 @@ const WERKZEUGE: readonly Werkzeug[] = [
             const ergebnis = typeof args.result === 'string' && Object.hasOwn(ERGEBNIS, args.result) ? ERGEBNIS[args.result] : null;
             if (!ergebnis) return ungueltig(`result must be one of ${Object.keys(ERGEBNIS).join(', ')}.`);
             // Eine leere Liste meint "keine Fragen"; manche Modelle fuellen jedes Feld aus.
-            const fragen = Array.isArray(args.questions) ? args.questions : [];
+            const fragen = alsListe(args.questions).map((f) => (typeof f === 'string' ? { title: f } : f)) as Args[];
             if (!fragen.every((f) => objekt(f) && typeof f.title === 'string' && f.title.trim()))
                 return ungueltig('every question needs a title.');
             const plan = ergebnis === 'bereit';
             const level = plan && args.level != null ? args.level : null;
             if (level !== null && (typeof level !== 'string' || !Object.hasOwn(WORKER_STUFEN, level)))
                 return ungueltig(`level must be one of ${Object.keys(WORKER_STUFEN).join(', ')}.`);
-            const needs: readonly unknown[] | null = plan && Array.isArray(args.needs) ? args.needs : null;
+            const needs = plan && args.needs != null ? alsListe(args.needs) : null;
             if (needs && !needs.every((n) => typeof n === 'string' && Object.hasOwn(WORKER_BRAUCHT, n)))
                 return ungueltig(`needs can only contain ${Object.keys(WORKER_BRAUCHT).join(', ')}.`);
             return text(
                 await w.liefern(s, {
-                    knoten: args.task,
+                    knoten: zahl(args.task) ?? args.task,
                     ergebnis,
                     befund,
                     ...(fragen.length
@@ -298,7 +336,7 @@ export class ProjektWorkerMcp {
         if (method === 'tools/call') {
             const werkzeug = WERKZEUGE.find((w) => w.name === params.name);
             if (!werkzeug) return rpcFehler(200, id, -32602, 'Unknown tool.');
-            const e = await werkzeug.tun(worker, schluessel, objekt(params.arguments) ? params.arguments : {}, a.signal);
+            const e = await werkzeug.tun(worker, schluessel, auspacken(params.arguments), a.signal);
             if (e === 'schluessel') return ohneSchluessel(id);
             return rpc(id, { content: [{ type: 'text', text: e.text }], ...(e.fehler ? { isError: true } : {}) });
         }
