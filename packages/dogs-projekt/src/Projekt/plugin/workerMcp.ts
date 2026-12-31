@@ -115,9 +115,18 @@ const zahl = (wert: unknown): number | undefined => {
     const n = typeof wert === 'string' && /^\s*K?\d{1,9}\s*$/i.test(wert) ? Number(wert.replace(/\D/g, '')) : wert;
     return typeof n === 'number' && Number.isInteger(n) ? n : undefined;
 };
-/** Eine Liste; ein einzelner Text gilt als Liste mit einem Eintrag. */
-const alsListe = (wert: unknown): readonly unknown[] =>
-    Array.isArray(wert) ? wert : typeof wert === 'string' && wert.trim() ? [wert] : [];
+/** Eine Liste, auch als JSON-Text; ein anderer Text gilt als Liste mit einem Eintrag. */
+const alsListe = (wert: unknown): readonly unknown[] => {
+    if (Array.isArray(wert)) return wert;
+    if (typeof wert !== 'string' || !wert.trim()) return [];
+    try {
+        const gelesen: unknown = JSON.parse(wert);
+        if (Array.isArray(gelesen)) return gelesen;
+    } catch {
+        // Kein JSON: dann ist es der Eintrag selbst.
+    }
+    return [wert];
+};
 
 /** `task` steht da, ist aber keine Nummer: nicht raten, sonst trifft es ein anderes Stueck. */
 const keineNummer = (args: Args): Antwort | null =>

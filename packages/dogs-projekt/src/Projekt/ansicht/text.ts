@@ -175,6 +175,7 @@ export class ProjektText {
         if (k.pfad?.length) kopf.push(`Pfad: ${ProjektText.pfad(k.pfad)}`);
         if (k.kurz) kopf.push(ohneSchlusswort(einzeilig(k.kurz)));
         if (k.stufe || k.braucht?.length) kopf.push(ProjektText.bedarf(k));
+        if (k.fuer) kopf.push(`Zugewiesen: ${einzeilig(k.fuer)}`);
         if (k.versionen?.length) kopf.push(ProjektText.versionen(k.versionen));
         const rest: string[] = [];
         if (d.fragen?.length) rest.push('Offene Fragen:', ...d.fragen.map((f) => `  ${ProjektText.zeile(f)}`));
@@ -217,16 +218,19 @@ export class ProjektText {
         const platz = Math.floor((PROJEKT_TEXT_BUDGET - kopf.length - SCHLUSS_PLATZ) / Math.max(1, d.varianten.length));
         const teile = d.varianten.map((v) => {
             const wer = [einzeilig(v.worker) || 'entfernt', v.modell ? einzeilig(v.modell) : '', v.dauer === null ? '' : dauer(v.dauer)];
-            const zeilen = [
-                `\n${ProjektText.zeile(v)}`,
-                `Worker: ${wer.filter(Boolean).join(TRENNER)}`,
-                ...v.befunde.map((b) => kuerze(`Gutachten${b.modell ? ` [${einzeilig(b.modell)}]` : ''}: ${einzeilig(b.text)}`, 140)),
-            ].join('\n');
-            const mehr = `… (ganz: ansicht=detail knoten=${v.nr})`;
-            const frei = platz - zeilen.length - mehr.length - 12;
-            const ergebnis = ohneSchlusswort(v.ergebnis).replace(/^(?=[ \t]*(?:Gutachten|Ergebnis)\b[^\n]*:)/gm, '| ');
+            const wo = [`\n${ProjektText.zeile(v)}`, `Worker: ${wer.filter(Boolean).join(TRENNER)}`].join('\n');
+            const mehr = `\n… (ganz: ansicht=detail knoten=${v.nr})`;
+            // Lange Namen duerfen dem Hinweis auf das ganze Ergebnis nicht den Platz nehmen.
+            const je = Math.floor((platz - wo.length - mehr.length - 40) / Math.max(1, v.befunde.length));
+            const befunde = v.befunde.map((b) =>
+                kuerze(`Gutachten${b.modell ? ` [${einzeilig(b.modell)}]` : ''}: ${einzeilig(b.text)}`, Math.min(140, Math.max(20, je))),
+            );
+            const zeilen = [wo, ...befunde].join('\n');
+            // Jede Zeile des Berichts ist gekennzeichnet: keine kann wie ein Gutachten oder eine Zeile dieser Ansicht aussehen.
+            const ergebnis = v.ergebnis ? umbrueche(v.ergebnis).replace(/^/gm, '| ') : '';
             if (!ergebnis) return zeilen;
-            return `${zeilen}\nErgebnis:\n${ergebnis.length > frei ? `${ergebnis.slice(0, Math.max(0, frei))}${mehr}` : ergebnis}`;
+            const frei = Math.max(0, platz - zeilen.length - mehr.length - 12);
+            return `${zeilen}\nErgebnis:\n${ergebnis.length > frei ? `${ergebnis.slice(0, frei)}${mehr}` : ergebnis}`;
         });
         return { text: klemme([kopf, ...teile].join('\n')) };
     }
@@ -303,7 +307,15 @@ function einzeilig(text: string): string {
 
 /** Langtext, dessen Zeilen wie die eigenen Zeilen dieser Ansicht beginnen, mit `| ` davor. */
 function ohneSchlusswort(text: string): string {
-    return text.replace(/^(?=(?:Ereignisse:|Offene Fragen:|Pfad: |gebaut: |Worker: |weiter: |[ \t]*[KE]\d+ · ))/gm, '| ');
+    return umbrueche(text).replace(
+        /^(?=[^\p{L}\p{N}\n]*(?:Ereignisse:|Offene Fragen:|Pfad:|gebaut:|Worker:|Zugewiesen:|weiter:|[KE]\d+[^\p{L}\p{N}\n]*·))/gmu,
+        '| ',
+    );
+}
+
+/** Alles, was eine Ausgabe als Zeilenumbruch zeigen kann, wird einer. */
+function umbrueche(text: string): string {
+    return text.replace(/\r\n?|[\v\f\u0085\u2028\u2029]/g, '\n');
 }
 
 function istObjekt(wert: unknown): wert is Record<string, unknown> {
