@@ -21,7 +21,7 @@ import type {
     ProjektWorkerErgebnis,
 } from '../typen';
 import { aenderungAus, bindungAus, kennelAus, titelAus } from './eingabe';
-import { workerEinrichtung } from './workerText';
+import { WORKER_MODELLE, workerEinrichtung } from './workerText';
 
 const STATUS_JE_FEHLER: Readonly<Record<string, number>> = {
     nicht_gefunden: 404,
@@ -73,7 +73,10 @@ export class ProjektRouten {
             return e.ok ? { ok: true, daten: { ...e.daten, einrichtung: workerEinrichtung(basis, e.daten.schluessel) } } : e;
         };
         return [
-            workerRoute('GET', '/:pid/worker', (w, nutzer, a) => w.liste(nutzer, pid(a))),
+            workerRoute('GET', '/:pid/worker', async (w, nutzer, a) => {
+                const e = await w.liste(nutzer, pid(a));
+                return e.ok ? { ok: true, daten: { ...e.daten, modelle: WORKER_MODELLE } } : e;
+            }),
             workerRoute('POST', '/:pid/worker', async (w, nutzer, a) => mitEinrichtung(a, await w.eintragen(nutzer, pid(a), a.body))),
             workerRoute('PUT', '/:pid/worker/:wid', (w, nutzer, a) => w.aendern(nutzer, pid(a), wid(a), a.body)),
             workerRoute('POST', '/:pid/worker/:wid/schluessel', async (w, nutzer, a) =>

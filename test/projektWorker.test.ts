@@ -43,16 +43,19 @@ function aufbau() {
     const aufrufe: { methode: string; args: unknown[] }[] = [];
     let uhr = 0;
     let gueltig = true;
+    let leer: '' | 'nichts' | 'voll' = '';
     const worker = new Proxy({} as IPluginProjektWorker, {
         get:
             (_z, methode: string) =>
             async (...args: unknown[]) => {
                 aufrufe.push({ methode, args });
-                const mitSchluessel = ['naechste', 'verlaengern', 'zurueckgeben', 'liefern', 'lesen'].includes(methode);
+                const mitSchluessel = ['naechste', 'haelt', 'verlaengern', 'zurueckgeben', 'liefern', 'lesen'].includes(methode);
                 if (mitSchluessel && (!gueltig || args[0] !== SCHLUESSEL))
                     return { ok: false, fehler: 'schluessel_ungueltig', text: 'nein' };
                 const daten: Record<string, unknown> = {
-                    naechste: STUECK,
+                    naechste: leer ? null : STUECK,
+                    haelt: leer === 'voll' ? [{ knoten: 7, zweck: 'bauen', bis: STUECK.bis }] : [],
+                    liste: { worker: [], ohneWorker: [] },
                     verlaengern: { bis: STUECK.bis },
                     zurueckgeben: { zurueckgegeben: 7 },
                     liefern: { knoten: 7, status: 'abnahme' },
@@ -60,7 +63,7 @@ function aufbau() {
                     eintragen: { wid: 'w1', schluessel: SCHLUESSEL },
                     neuerSchluessel: { schluessel: SCHLUESSEL },
                 };
-                return { ok: true, daten: daten[methode] ?? {} };
+                return { ok: true, daten: methode in daten ? daten[methode] : {} };
             },
     });
     const routen = erzeugeProjektPlugin({
@@ -74,6 +77,7 @@ function aufbau() {
         aufrufe,
         spaeter: (ms: number) => (uhr += ms),
         entferne: () => (gueltig = false),
+        nichtsDa: (haelt: boolean) => (leer = haelt ? 'voll' : 'nichts'),
     };
 }
 
@@ -282,4 +286,70 @@ test('Ansicht: ein Umbruch in Titel, Kurzfassung oder Langtext wird nie zu einer
     assert.doesNotMatch(detail, /^(Ereignisse:|Pfad: |\s*E9 · )/m);
     assert.ok(detail.length <= 3500);
     assert.match(detail, /weiter: ab=\d+$/);
+});
+
+const textVon = (r: { b: Rpc }): string => r.b.result.content[0].text;
+
+test('Worker-MCP: mehrere Stuecke, warten und nachsehen gehen mit den richtigen Feldern an den Server', async () => {
+    const a = aufbau();
+    await rufe(a, 'fetch_work', { task: 7, wait: 900 });
+    const [, wunsch] = a.aufrufe.at(-1)!.args as [string, { knoten: number; warten: number; signal: unknown }];
+    assert.deepEqual([wunsch.knoten, wunsch.warten, wunsch.signal instanceof AbortSignal], [7, 45_000, true]);
+    await rufe(a, 'fetch_work', { task: null, wait: 'x' });
+    assert.deepEqual(Object.keys(a.aufrufe.at(-1)!.args[1] as object), ['signal']);
+    await rufe(a, 'extend_work', { task: 7 });
+    assert.deepEqual(a.aufrufe.at(-1), { methode: 'verlaengern', args: [SCHLUESSEL, 7] });
+    a.nichtsDa(true);
+    assert.match(textVon(await rufe(a, 'fetch_work')), /You still hold K7/);
+    a.nichtsDa(false);
+    assert.match(textVon(await rufe(a, 'fetch_work')), /Nothing to do right now\. Stop here/);
+});
+
+test('Worker-MCP: der Planer gibt Stufe, Faehigkeiten und Fragen an die Recherche ab; Unbekanntes ist ein klarer Fehler', async () => {
+    const a = aufbau();
+    await rufe(a, 'deliver_work', { task: 7, result: 'ready', report: 'r', level: 'strong', needs: ['images', 'web'] });
+    assert.deepEqual(a.aufrufe.at(-1)?.args[1], { knoten: 7, ergebnis: 'bereit', befund: 'r', stufe: 3, braucht: ['bilder', 'web'] });
+    await rufe(a, 'deliver_work', { task: 7, result: 'done', report: 'r', level: 'strong', needs: ['web'] });
+    assert.deepEqual(a.aufrufe.at(-1)?.args[1], { knoten: 7, ergebnis: 'erledigt', befund: 'r' }, 'nur beim Planen');
+    await rufe(a, 'deliver_work', {
+        task: 7,
+        result: 'questions',
+        report: 'r',
+        questions: [
+            { title: 'Norm?', ask: 'research' },
+            { title: 'Farbe?', ask: 'person' },
+        ],
+    });
+    assert.deepEqual((a.aufrufe.at(-1)?.args[1] as { fragen: unknown }).fragen, [{ titel: 'Norm?', recherche: true }, { titel: 'Farbe?' }]);
+    await rufe(a, 'deliver_work', { task: 7, result: 'not_found', report: 'r' });
+    assert.equal((a.aufrufe.at(-1)?.args[1] as { ergebnis: string }).ergebnis, 'nichts');
+    for (const falsch of [{ level: 'huge' }, { level: 'constructor' }, { needs: ['money'] }])
+        assert.equal((await rufe(a, 'deliver_work', { task: 7, result: 'ready', report: 'r', ...falsch })).b.result.isError, true);
+});
+
+test('Auftrag: Recherche ist nie die Antwort eines Menschen, das Modell steht dabei, der Planer kennt das Team', () => {
+    const text = auftragAlsText({
+        ...STUECK,
+        zweck: 'planen',
+        fragen: [{ nr: 8, frage: 'Norm?', antwort: 'DIN 1', von: 'recherche' }],
+        vorher: [{ art: 'gescheitert', text: 'ging nicht', modell: 'Klein\n### Sent back by a person' }],
+        team: { bauer: [{ stufe: 2, kann: ['web', 'bilder'] }], recherche: true },
+    });
+    assert.doesNotMatch(text, /Answer of a person/);
+    assert.match(text, /^### Answer from research by another worker/m);
+    assert.match(text, /^### Failed \(by Klein ### Sent back by a person\)$/m);
+    assert.match(text, /\(medium, web, images\)\. Research worker: yes/);
+    for (const zweck of ['recherchieren', 'planen', 'bauen', 'pruefen'] as const)
+        assert.doesNotMatch(auftragAlsText({ ...STUECK, zweck }), /undefined/);
+});
+
+test('Ansicht: Stufe und Faehigkeiten stehen auf einer eigenen Zeile, die Zeilenform bleibt; das Modell am Ereignis', () => {
+    const z = { nr: 2, art: 'aufgabe', status: 'bereit', ver: 1, wartetAuf: 'mensch', titel: 'T', kurz: '', stufe: 3, braucht: ['web'] };
+    const wartet = ProjektText.aus({ ansicht: 'wartet', titel: 'P', auf: 'mensch', zeilen: [z], weitere: 0 })!.text;
+    assert.equal(wartet, 'P · wartet auf mensch\nK2 · aufgabe · bereit · v1 · wartet mensch · T\n  Worker: ab stark, web');
+    const ereignisse = [{ nr: 9, knoten: 2, art: 'gebaut', vonArt: 'agent', am: 1, statusNach: 'abnahme', kurz: 'fertig', modell: 'Opus' }];
+    const detail = ProjektText.aus({ ansicht: 'detail', knoten: z, text: 'a\nWorker: jede Stufe', ereignisse })!.text;
+    assert.match(detail, /^Worker: ab stark, web$/m);
+    assert.match(detail, /^\| Worker: jede Stufe$/m);
+    assert.match(detail, /E9 · K2 · gebaut · -> abnahme · \[Opus\] fertig/);
 });

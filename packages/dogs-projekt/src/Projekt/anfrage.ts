@@ -23,8 +23,8 @@ const FELDER_JE_OP: Readonly<Record<string, readonly string[]>> = {
     erledigen: ['knoten', 'ver'],
     einwerfen: ['titel', 'kurz', 'text'],
     eingang_uebernehmen: ['knoten', 'ver', 'als', 'eltern'],
-    freigeben: ['knoten', 'ver'],
-    pruefen: ['knoten', 'ver', 'ergebnis', 'fragen', 'befund'],
+    freigeben: ['knoten', 'ver', 'stufe'],
+    pruefen: ['knoten', 'ver', 'ergebnis', 'fragen', 'befund', 'stufe'],
     uebernehmen: ['knoten', 'ver'],
     fertig: ['knoten', 'ver', 'ergebnis', 'fragen', 'befund', 'versionen'],
     abnehmen: ['knoten', 'ver', 'kurz'],
@@ -49,7 +49,7 @@ const GRENZE_JE_TEXTFELD: Readonly<Record<string, number>> = {
     befund: GRENZE_TEXT,
 };
 
-const ZAHLENFELDER: ReadonlySet<string> = new Set(['knoten', 'ver', 'eltern', 'ab', 'vor', 'am', 'n', 'tiefe']);
+const ZAHLENFELDER: ReadonlySet<string> = new Set(['knoten', 'ver', 'eltern', 'ab', 'vor', 'am', 'n', 'tiefe', 'stufe']);
 
 const WERTE_JE_FELD: Readonly<Record<string, readonly string[]>> = {
     art: ['bereich', 'aufgabe', 'frage', 'entscheidung', 'eingang'],

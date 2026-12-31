@@ -42,9 +42,9 @@ export class ProjektDog extends Dog<ProjektAntwort> {
         'detail {knoten, ab?} | verlauf {knoten?, vor?, n?}. Anonymous callers and readers never see inbox items (eingang): only their number. ' +
         'Writing works ONLY with a body { op, ... } (execute_kennel/run_kennel with body, POST /k/<kennel> with a bearer token; an op only in the query is never run and answers kein_anfrage_body) ' +
         'and only in a run of your own kennel: op = anlegen {art, titel, kurz?, text?, eltern?} | aendern {knoten, ver, titel?, kurz?, text?} | vorlegen | antworten {knoten, ver, text, kurz?} | ' +
-        'verwerfen | erledigen | einwerfen {titel, kurz?, text?} | eingang_uebernehmen {knoten, ver, als, eltern?} | freigeben | pruefen {knoten, ver, ergebnis: bereit|fragen, fragen?, befund?} | ' +
+        'verwerfen | erledigen | einwerfen {titel, kurz?, text?} | eingang_uebernehmen {knoten, ver, als, eltern?} | freigeben {knoten, ver, stufe?} | pruefen {knoten, ver, ergebnis: bereit|fragen, fragen?, befund?, stufe?} | ' +
         'uebernehmen | fertig {knoten, ver, ergebnis: erledigt|fragen|gescheitert, fragen?, befund?, versionen?} | abnehmen {knoten, ver, kurz?} | zurueckweisen {knoten, ver, kurz?, text?} | ' +
-        'zuruecksetzen {knoten}. Every change needs knoten and the version "ver" you read; a stale version answers fehler "konflikt" with the current state (aktuell). ' +
+        'zuruecksetzen {knoten}. stufe = the lowest worker level that may build it: 1 light, 2 medium, 3 strong. Every change needs knoten and the version "ver" you read; a stale version answers fehler "konflikt" with the current state (aktuell). ' +
         "A task's title and text are locked while it is in progress or awaiting acceptance (konflikt, grund gesperrt); finishing and accepting need the approved version (grund freigabe_veraltet). " +
         'Limits: 2000 entries that are not discarded (discarded ones do not count; worker questions, a reported failure and a rejection may use a reserve of 50), 200 open inbox items, 50 levels (ungueltig, grund zu_viele_knoten, zu_viele_eingaenge, zu_tief). ' +
         'Answer { projekt, ok, text, weitere?, fortsetzung?, fehler?, grund?, aktuell? }: text is ready to read (at most 3500 characters), "weitere" counts what did not fit, ' +

@@ -160,8 +160,8 @@ export interface IPluginProjekte {
     readonly worker?: IPluginProjektWorker;
 }
 
-/** Was ein Worker tun darf: Aufgaben auf Klarheit pruefen, Freigegebenes bauen, Ergebnisse anderer pruefen. */
-export type ProjektWorkerRolle = 'planen' | 'bauen' | 'pruefen';
+/** Was ein Worker tun darf: Fragen eines Planers recherchieren, Aufgaben auf Klarheit pruefen, Freigegebenes bauen, Ergebnisse anderer pruefen. */
+export type ProjektWorkerRolle = 'recherchieren' | 'planen' | 'bauen' | 'pruefen';
 
 export type ProjektWorkerErgebnis<T> =
     { readonly ok: true; readonly daten: T } | { readonly ok: false; readonly fehler: string; readonly text: string };
@@ -172,9 +172,33 @@ export interface ProjektWorkerSicht {
     readonly name: string;
     readonly rollen: readonly ProjektWorkerRolle[];
     readonly einweisung: string;
+    readonly modell: string;
+    /** 1 leicht, 2 mittel, 3 stark. */
+    readonly stufe: number;
+    readonly kann: readonly string[];
+    /** So viele Stuecke darf er zugleich halten. */
+    readonly gleichzeitig: number;
     /** null = noch nie verbunden. */
     readonly gesehenAm: number | null;
-    readonly stueck: { readonly knoten: number; readonly zweck: ProjektWorkerRolle; readonly bis: number } | null;
+    readonly stuecke: readonly ProjektWorkerStueck[];
+}
+
+/** Ein Stueck, das ein Worker gerade in der Hand hat. */
+export interface ProjektWorkerStueck {
+    readonly knoten: number;
+    readonly zweck: ProjektWorkerRolle;
+    readonly bis: number;
+}
+
+/** Die Worker eines Projekts und die freigegebenen Aufgaben, fuer die keiner von ihnen reicht. */
+export interface ProjektWorkerUebersicht {
+    readonly worker: readonly ProjektWorkerSicht[];
+    readonly ohneWorker: readonly {
+        readonly knoten: number;
+        readonly titel: string;
+        readonly stufe: number | null;
+        readonly braucht: readonly string[];
+    }[];
 }
 
 /** Ein Stueck Arbeit mit allem, was der Worker dazu wissen muss. */
@@ -188,9 +212,19 @@ export interface ProjektWorkerAuftrag {
     /** Von oben nach unten: der Weg vom Ziel bis zu dieser Aufgabe. */
     readonly weg: readonly { readonly nr: number; readonly titel: string; readonly kurz: string }[];
     readonly text: string;
-    readonly fragen: readonly { readonly nr: number; readonly frage: string; readonly antwort: string | null }[];
+    readonly fragen: readonly {
+        readonly nr: number;
+        readonly frage: string;
+        readonly antwort: string | null;
+        readonly von?: 'mensch' | 'recherche';
+    }[];
     /** Was andere an dieser Aufgabe schon geliefert haben, aeltestes zuerst. */
-    readonly vorher: readonly { readonly art: string; readonly text: string }[];
+    readonly vorher: readonly { readonly art: string; readonly text: string; readonly modell?: string }[];
+    /** Nur planen: was die Bauer des Projekts koennen, und ob jemand recherchiert. */
+    readonly team?: {
+        readonly bauer: readonly { readonly stufe: number; readonly kann: readonly string[] }[];
+        readonly recherche: boolean;
+    };
 }
 
 /**
@@ -198,16 +232,21 @@ export interface ProjektWorkerAuftrag {
  * Verwaltung durch den Projekt-Besitzer; unten die Aufrufe eines Workers, der nur seinen Schluessel hat.
  */
 export interface IPluginProjektWorker {
-    liste(nutzerId: string, pid: string): Promise<ProjektWorkerErgebnis<readonly ProjektWorkerSicht[]>>;
+    liste(nutzerId: string, pid: string): Promise<ProjektWorkerErgebnis<ProjektWorkerUebersicht>>;
     /** Der Schluessel steht nur in dieser Antwort und gilt, bis der Worker entfernt oder der Schluessel ersetzt wird. */
     eintragen(nutzerId: string, pid: string, eingabe: unknown): Promise<ProjektWorkerErgebnis<{ wid: string; schluessel: string }>>;
     aendern(nutzerId: string, pid: string, wid: string, eingabe: unknown): Promise<ProjektWorkerErgebnis<{ geaendert: true }>>;
     neuerSchluessel(nutzerId: string, pid: string, wid: string): Promise<ProjektWorkerErgebnis<{ schluessel: string }>>;
     entfernen(nutzerId: string, pid: string, wid: string): Promise<ProjektWorkerErgebnis<{ entfernt: true }>>;
 
-    naechste(schluessel: string): Promise<ProjektWorkerErgebnis<ProjektWorkerAuftrag | null>>;
-    verlaengern(schluessel: string): Promise<ProjektWorkerErgebnis<{ bis: number }>>;
-    zurueckgeben(schluessel: string): Promise<ProjektWorkerErgebnis<{ zurueckgegeben: number }>>;
+    /** `knoten` = ein gehaltenes Stueck noch einmal; `warten` = so viele ms offen halten, bis etwas da ist. */
+    naechste(
+        schluessel: string,
+        wunsch?: { readonly knoten?: number; readonly warten?: number; readonly signal?: AbortSignal },
+    ): Promise<ProjektWorkerErgebnis<ProjektWorkerAuftrag | null>>;
+    haelt(schluessel: string): Promise<ProjektWorkerErgebnis<readonly ProjektWorkerStueck[]>>;
+    verlaengern(schluessel: string, knoten?: number): Promise<ProjektWorkerErgebnis<{ bis: number }>>;
+    zurueckgeben(schluessel: string, knoten?: number): Promise<ProjektWorkerErgebnis<{ zurueckgegeben: number }>>;
     liefern(schluessel: string, eingabe: unknown): Promise<ProjektWorkerErgebnis<{ knoten: number; status: string }>>;
     lesen(schluessel: string, anfrage: unknown): Promise<ProjektWorkerErgebnis<unknown>>;
 }
@@ -334,6 +373,9 @@ export interface ProjektZeile {
      * `abnahme`. Nur ab Rolle editor — Lesende und Anonyme bekommen das Feld nie.
      */
     readonly versionen?: readonly ProjektVersionVerweis[];
+    /** Mindeststufe des Workers (1 leicht, 2 mittel, 3 stark) und noetige Faehigkeiten; fehlt = jeder. */
+    readonly stufe?: number;
+    readonly braucht?: readonly string[];
 }
 
 /** Fortsetzung von `wartet`: die naechste Seite beginnt nach dem Knoten `vor` mit geaendertAm `am` (Query `vor`, `am`). */
@@ -357,6 +399,8 @@ export interface ProjektEreignisZeile {
     readonly am: number;
     readonly statusNach: string | null;
     readonly kurz: string;
+    /** Nur Worker: mit welchem Modell. */
+    readonly modell?: string;
 }
 
 /**

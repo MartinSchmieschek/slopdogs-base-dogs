@@ -34,6 +34,7 @@ import {
 /** Platz am Ende fuer die Schlusszeilen (`+N weitere`, `weiter: ...`). */
 const SCHLUSS_PLATZ = 90;
 const TRENNER = ' · ';
+const STUFEN: Readonly<Record<number, string>> = { 1: 'leicht', 2: 'mittel', 3: 'stark' };
 
 /** Was aus den Daten wird: Text, Rest und Fortsetzung. */
 export interface ProjektTextErgebnis {
@@ -99,6 +100,7 @@ export class ProjektText {
             let text = ProjektText.zeile(z);
             if (wartet && typeof z.kurz === 'string' && z.kurz) text += ` — ${einzeilig(z.kurz)}`;
             if (z.zaehler) text += ` ${ProjektText.zaehler(z.zaehler)}`;
+            if (z.stufe || z.braucht?.length) text += `\n  ${ProjektText.bedarf(z)}`;
             if (wartet && z.pfad?.length) text += `\n  in: ${ProjektText.pfad(z.pfad)}`;
             if (z.versionen?.length) text += `\n  ${ProjektText.versionen(z.versionen)}`;
             return text;
@@ -149,6 +151,12 @@ export class ProjektText {
         return teile.length ? `[${teile.join(TRENNER)}]` : '[leer]';
     }
 
+    /** `Worker: ab mittel, web, code` — wer die Aufgabe bauen darf. */
+    private static bedarf(z: ProjektZeile): string {
+        const stufe = z.stufe && z.stufe > 1 ? `ab ${STUFEN[z.stufe] ?? z.stufe}` : 'jede Stufe';
+        return `Worker: ${[stufe, ...(z.braucht ?? [])].join(', ')}`;
+    }
+
     private static pfad(pfad: readonly ProjektPfadStueck[]): string {
         return pfad.map((p) => `K${p.nr} ${einzeilig(p.titel)}`).join(' > ');
     }
@@ -160,6 +168,7 @@ export class ProjektText {
         const kopf: string[] = [ProjektText.zeile(k) + gehalten];
         if (k.pfad?.length) kopf.push(`Pfad: ${ProjektText.pfad(k.pfad)}`);
         if (k.kurz) kopf.push(ohneSchlusswort(einzeilig(k.kurz)));
+        if (k.stufe || k.braucht?.length) kopf.push(ProjektText.bedarf(k));
         if (k.versionen?.length) kopf.push(ProjektText.versionen(k.versionen));
         const rest: string[] = [];
         if (d.fragen?.length) rest.push('Offene Fragen:', ...d.fragen.map((f) => `  ${ProjektText.zeile(f)}`));
@@ -186,7 +195,8 @@ export class ProjektText {
     private static ereignis(e: ProjektEreignisZeile): string {
         const teile = [`E${e.nr}`, e.knoten ? `K${e.knoten}` : 'Projekt', e.art];
         if (e.statusNach) teile.push(`-> ${e.statusNach}`);
-        if (e.kurz) teile.push(einzeilig(e.kurz));
+        const kurz = [e.modell ? `[${einzeilig(e.modell)}]` : '', e.kurz ? einzeilig(e.kurz) : ''].filter(Boolean).join(' ');
+        if (kurz) teile.push(kurz);
         return teile.join(TRENNER);
     }
 
@@ -231,7 +241,7 @@ function einzeilig(text: string): string {
 
 /** Langtext, dessen Zeilen wie die eigenen Zeilen dieser Ansicht beginnen, mit `| ` davor. */
 function ohneSchlusswort(text: string): string {
-    return text.replace(/^(?=(?:Ereignisse:|Offene Fragen:|Pfad: |gebaut: |weiter: |[ \t]*[KE]\d+ · ))/gm, '| ');
+    return text.replace(/^(?=(?:Ereignisse:|Offene Fragen:|Pfad: |gebaut: |Worker: |weiter: |[ \t]*[KE]\d+ · ))/gm, '| ');
 }
 
 function istObjekt(wert: unknown): wert is Record<string, unknown> {

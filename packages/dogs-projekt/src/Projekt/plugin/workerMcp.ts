@@ -23,7 +23,7 @@ import type {
     ProjektWorkerErgebnis,
 } from '../typen';
 import { Drossel } from './drossel';
-import { WORKER_BEFUND_MAX, WORKER_ERGEBNISSE, alsProjekttext, auftragAlsText } from './workerText';
+import { WORKER_BEFUND_MAX, WORKER_BRAUCHT, WORKER_ERGEBNISSE, WORKER_STUFEN, alsProjekttext, auftragAlsText } from './workerText';
 
 const PROTOKOLLE: readonly string[] = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const JE_ADRESSE = 1200;
@@ -37,7 +37,7 @@ interface Werkzeug {
     readonly name: string;
     readonly description: string;
     readonly inputSchema: Readonly<Record<string, unknown>>;
-    readonly tun: (worker: IPluginProjektWorker, schluessel: string, args: Args) => Promise<Antwort | 'schluessel'>;
+    readonly tun: (worker: IPluginProjektWorker, schluessel: string, args: Args, signal: AbortSignal) => Promise<Antwort | 'schluessel'>;
 }
 
 const schema = (properties: Readonly<Record<string, unknown>> = {}, required: readonly string[] = []) => ({
@@ -56,8 +56,11 @@ function text<T>(e: ProjektWorkerErgebnis<T>, form: (daten: T) => string): Antwo
 /** Wohin die Aufgabe nach dem Abliefern geht. */
 const STAND: Readonly<Record<string, string>> = {
     bereit: 'waits for a person to approve it',
-    rueckfrage: 'waits for answers from a person',
+    rueckfrage: 'waits for answers',
     abnahme: 'waits for review and for a person to accept it',
+    freigegeben: 'goes to another worker',
+    beantwortet: 'is answered',
+    offen: 'waits for a person to answer it',
 };
 const ANSICHT: Readonly<Record<string, string>> = {
     overview: 'ueberblick',
@@ -78,6 +81,10 @@ const LESEFELDER: readonly (readonly [string, string])[] = [
 const ERGEBNIS: Readonly<Record<string, string>> = Object.assign({}, ...Object.values(WORKER_ERGEBNISSE));
 const WEITER = { type: 'integer', description: 'to continue: the value from fortsetzung in the last answer' };
 
+const WARTEN_MAX_S = 45;
+const STUECK = { type: 'integer', description: 'the number K… of a piece you hold; needed if you hold more than one' };
+const zahl = (wert: unknown): number | undefined => (typeof wert === 'number' && Number.isInteger(wert) ? wert : undefined);
+
 const ungueltig = (text: string): Antwort => ({ text: `invalid: ${text}`, fehler: true });
 
 const WERKZEUGE: readonly Werkzeug[] = [
@@ -85,17 +92,34 @@ const WERKZEUGE: readonly Werkzeug[] = [
         name: 'fetch_work',
         description:
             'Fetches your next piece of work from the project: what to do, the way from the goal down to it, answered questions and earlier results. ' +
-            'It is yours until the time given in the answer. If you already hold a piece, you get the same one again. One piece at a time.',
-        inputSchema: schema(),
-        tun: async (w, s) =>
-            text(await w.naechste(s), (a) =>
-                a ? auftragAlsText(a) : 'Nothing to do right now. Stop here; new work appears when people or other workers move on.',
-            ),
+            'It is yours until the time given in the answer. How many pieces you may hold at once is set by the project owner: with one, you get the same ' +
+            'piece again until you hand it in; with more, every call brings a new one, so give each to its own helper. ' +
+            'With task you get a piece you hold once more. With wait the call stays open until there is work.',
+        inputSchema: schema({
+            task: { type: 'integer', description: 'show a piece you already hold again' },
+            wait: {
+                type: 'integer',
+                minimum: 0,
+                maximum: WARTEN_MAX_S,
+                description: 'seconds to wait for work if there is none; default 0',
+            },
+        }),
+        tun: async (w, s, args, signal) => {
+            const knoten = zahl(args.task);
+            const warten = Math.min(Math.max(0, zahl(args.wait) ?? 0), WARTEN_MAX_S) * 1000;
+            const e = await w.naechste(s, { ...(knoten ? { knoten } : {}), ...(warten ? { warten } : {}), signal });
+            if (!e.ok || e.daten) return text(e, (a) => auftragAlsText(a!));
+            return text(await w.haelt(s), (l) =>
+                l.length
+                    ? `Nothing new for you. You still hold ${l.map((x) => `K${x.knoten}`).join(', ')}: hand them in, or call fetch_work with task to see one again.`
+                    : `Nothing to do right now. ${warten ? 'If you were told to stay on duty, call again with wait; otherwise stop' : 'Stop'} here; new work appears when people or other workers move on.`,
+            );
+        },
     },
     {
         name: 'deliver_work',
         description:
-            'Hands in the result of the piece you hold. Plan: "ready" or "questions". Build: "done", "questions" or "failed". ' +
+            'Hands in the result of a piece you hold. Research: "found" or "not_found". Plan: "ready" or "questions". Build: "done", "questions" or "failed". ' +
             'Review: "ok" or "objection". A person approves and accepts, never you.',
         inputSchema: schema(
             {
@@ -111,16 +135,32 @@ const WERKZEUGE: readonly Werkzeug[] = [
                 questions: {
                     type: 'array',
                     maxItems: 10,
-                    description: 'only with "questions": what only a person can answer',
+                    description: 'only with "questions": what you cannot settle yourself',
                     items: {
                         type: 'object',
                         additionalProperties: false,
                         properties: {
                             title: { type: 'string', maxLength: 120, description: 'the question in one sentence' },
+                            ask: {
+                                type: 'string',
+                                enum: ['person', 'research'],
+                                description:
+                                    'who answers; research only while planning, if the project has a research worker. Default person',
+                            },
                             text: { type: 'string', maxLength: 2000, description: 'background, options, your suggestion' },
                         },
                         required: ['title'],
                     },
+                },
+                level: {
+                    type: 'string',
+                    enum: Object.keys(WORKER_STUFEN),
+                    description: 'only planning, with "ready": the weakest worker that can build this',
+                },
+                needs: {
+                    type: 'array',
+                    items: { type: 'string', enum: Object.keys(WORKER_BRAUCHT) },
+                    description: 'only planning, with "ready": what the building worker must be able to do',
                 },
             },
             ['task', 'result', 'report'],
@@ -138,14 +178,29 @@ const WERKZEUGE: readonly Werkzeug[] = [
             const fragen = Array.isArray(args.questions) ? args.questions : [];
             if (!fragen.every((f) => objekt(f) && typeof f.title === 'string' && f.title.trim()))
                 return ungueltig('every question needs a title.');
+            const plan = ergebnis === 'bereit';
+            const level = plan && args.level != null ? args.level : null;
+            if (level !== null && (typeof level !== 'string' || !Object.hasOwn(WORKER_STUFEN, level)))
+                return ungueltig(`level must be one of ${Object.keys(WORKER_STUFEN).join(', ')}.`);
+            const needs: readonly unknown[] | null = plan && Array.isArray(args.needs) ? args.needs : null;
+            if (needs && !needs.every((n) => typeof n === 'string' && Object.hasOwn(WORKER_BRAUCHT, n)))
+                return ungueltig(`needs can only contain ${Object.keys(WORKER_BRAUCHT).join(', ')}.`);
             return text(
                 await w.liefern(s, {
                     knoten: args.task,
                     ergebnis,
                     befund,
                     ...(fragen.length
-                        ? { fragen: fragen.map((f) => ({ titel: f.title, ...(f.text == null ? {} : { text: f.text }) })) }
+                        ? {
+                              fragen: fragen.map((f) => ({
+                                  titel: f.title,
+                                  ...(f.text == null ? {} : { text: f.text }),
+                                  ...(f.ask === 'research' ? { recherche: true } : {}),
+                              })),
+                          }
                         : {}),
+                    ...(level !== null ? { stufe: WORKER_STUFEN[level as string] } : {}),
+                    ...(needs ? { braucht: needs.map((n) => WORKER_BRAUCHT[n as string]) } : {}),
                 }),
                 (d) => `K${d.knoten} handed in; it now ${STAND[d.status] ?? `is "${d.status}"`}. Get the next piece with fetch_work.`,
             );
@@ -153,22 +208,22 @@ const WERKZEUGE: readonly Werkzeug[] = [
     },
     {
         name: 'extend_work',
-        description: 'Keeps the piece you hold for longer. Call it when the work takes longer than the time given by fetch_work.',
-        inputSchema: schema(),
-        tun: async (w, s) => text(await w.verlaengern(s), (d) => `Yours until ${new Date(d.bis).toISOString()}.`),
+        description: 'Keeps a piece you hold for longer. Call it when the work takes longer than the time given by fetch_work.',
+        inputSchema: schema({ task: STUECK }),
+        tun: async (w, s, args) => text(await w.verlaengern(s, zahl(args.task)), (d) => `Yours until ${new Date(d.bis).toISOString()}.`),
     },
     {
         name: 'return_work',
-        description: 'Gives the piece you hold back without a result, so that another worker can take it.',
-        inputSchema: schema(),
-        tun: async (w, s) => text(await w.zurueckgeben(s), (d) => `K${d.zurueckgegeben} given back.`),
+        description: 'Gives a piece you hold back without a result, so that another worker can take it.',
+        inputSchema: schema({ task: STUECK }),
+        tun: async (w, s, args) => text(await w.zurueckgeben(s, zahl(args.task)), (d) => `K${d.zurueckgegeben} given back.`),
     },
     {
         name: 'read_project',
         description:
             'Reads in the project, changes nothing. view: "overview" (default), "waiting" (what waits, see waiting_on), "tree" (with depth), ' +
             '"detail" (one entry with its whole text, needs task), "history". The answer is JSON with German field names ' +
-            '(titel = title, kurz = summary, befund = report, bereich = area, aufgabe = task, frage = question, entscheidung = decision).',
+            '(titel = title, kurz = summary, befund = report, bereich = area, aufgabe = task, frage = question, entscheidung = decision, modell = model that did it, stufe = lowest worker level 1 to 3, braucht = needs).',
         inputSchema: schema({
             view: { type: 'string', enum: Object.keys(ANSICHT) },
             task: { type: 'integer', description: 'the number K… of an entry' },
@@ -235,7 +290,7 @@ export class ProjektWorkerMcp {
         if (method === 'tools/call') {
             const werkzeug = WERKZEUGE.find((w) => w.name === params.name);
             if (!werkzeug) return rpcFehler(200, id, -32602, 'Unknown tool.');
-            const e = await werkzeug.tun(worker, schluessel, objekt(params.arguments) ? params.arguments : {});
+            const e = await werkzeug.tun(worker, schluessel, objekt(params.arguments) ? params.arguments : {}, a.signal);
             if (e === 'schluessel') return ohneSchluessel(id);
             return rpc(id, { content: [{ type: 'text', text: e.text }], ...(e.fehler ? { isError: true } : {}) });
         }
