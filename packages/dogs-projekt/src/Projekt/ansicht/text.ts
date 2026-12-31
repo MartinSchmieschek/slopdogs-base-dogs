@@ -67,7 +67,7 @@ export class ProjektText {
     static zeile(z: ProjektZeile): string {
         const teile = [`K${z.nr}`, z.art, z.status, `v${z.ver}`];
         if (z.wartetAuf) teile.push(`wartet ${z.wartetAuf}`);
-        teile.push(z.titel);
+        teile.push(einzeilig(z.titel));
         return teile.join(TRENNER);
     }
 
@@ -97,7 +97,7 @@ export class ProjektText {
         const wartet = d.ansicht === 'wartet';
         const zeilen = d.zeilen.map((z) => {
             let text = ProjektText.zeile(z);
-            if (wartet && typeof z.kurz === 'string' && z.kurz) text += ` — ${z.kurz}`;
+            if (wartet && typeof z.kurz === 'string' && z.kurz) text += ` — ${einzeilig(z.kurz)}`;
             if (z.zaehler) text += ` ${ProjektText.zaehler(z.zaehler)}`;
             if (wartet && z.pfad?.length) text += `\n  in: ${ProjektText.pfad(z.pfad)}`;
             if (z.versionen?.length) text += `\n  ${ProjektText.versionen(z.versionen)}`;
@@ -150,7 +150,7 @@ export class ProjektText {
     }
 
     private static pfad(pfad: readonly ProjektPfadStueck[]): string {
-        return pfad.map((p) => `K${p.nr} ${p.titel}`).join(' > ');
+        return pfad.map((p) => `K${p.nr} ${einzeilig(p.titel)}`).join(' > ');
     }
 
     private static detail(d: ProjektDetailDaten): ProjektTextErgebnis {
@@ -159,7 +159,7 @@ export class ProjektText {
         const gehalten = k.vonDir ? ' (genommen, von dir)' : k.genommen ? ' (genommen)' : '';
         const kopf: string[] = [ProjektText.zeile(k) + gehalten];
         if (k.pfad?.length) kopf.push(`Pfad: ${ProjektText.pfad(k.pfad)}`);
-        if (k.kurz) kopf.push(k.kurz);
+        if (k.kurz) kopf.push(ohneSchlusswort(einzeilig(k.kurz)));
         if (k.versionen?.length) kopf.push(ProjektText.versionen(k.versionen));
         const rest: string[] = [];
         if (d.fragen?.length) rest.push('Offene Fragen:', ...d.fragen.map((f) => `  ${ProjektText.zeile(f)}`));
@@ -169,11 +169,13 @@ export class ProjektText {
         const nebenbei = [...kopf, ...rest].join('\n').length + 40;
         const platz = Math.max(200, PROJEKT_TEXT_BUDGET - nebenbei - SCHLUSS_PLATZ);
         const vollText = typeof d.text === 'string' ? d.text : '';
-        const gezeigt = vollText.slice(0, platz);
+        let gezeigt = vollText.slice(0, platz);
+        // Das Einruecken macht den Text laenger: so lange kuerzen, bis er wieder in den Platz passt.
+        for (let zuViel = 1; (zuViel = ohneSchlusswort(gezeigt).length - platz) > 0;) gezeigt = gezeigt.slice(0, -zuViel);
         const naechstes = gezeigt.length < vollText.length ? (d.textAb ?? 0) + gezeigt.length : (d.fortsetzung ?? null);
 
         const zeilen = [...kopf];
-        if (gezeigt) zeilen.push('', gezeigt);
+        if (gezeigt) zeilen.push('', ohneSchlusswort(gezeigt));
         if (rest.length) zeilen.push('', ...rest);
         let text = zeilen.join('\n');
         if (naechstes === null) return { text: klemme(text) };
@@ -184,7 +186,7 @@ export class ProjektText {
     private static ereignis(e: ProjektEreignisZeile): string {
         const teile = [`E${e.nr}`, e.knoten ? `K${e.knoten}` : 'Projekt', e.art];
         if (e.statusNach) teile.push(`-> ${e.statusNach}`);
-        if (e.kurz) teile.push(e.kurz);
+        if (e.kurz) teile.push(einzeilig(e.kurz));
         return teile.join(TRENNER);
     }
 
@@ -220,6 +222,16 @@ function einpassen(kopf: string, zeilen: readonly string[]): { text: string; aus
 /** Haelt das Budget auch dann, wenn eine einzelne Zeile zu lang ist. */
 function klemme(text: string): string {
     return text.length <= PROJEKT_TEXT_BUDGET ? text : `${text.slice(0, PROJEKT_TEXT_BUDGET - 1)}…`;
+}
+
+/** Titel und Kurzfassungen auf einer Zeile: ein Umbruch darin taeuschte einen weiteren Knoten vor (auch im Altbestand). */
+function einzeilig(text: string): string {
+    return String(text).replace(/[\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]+/gu, ' ');
+}
+
+/** Langtext, dessen Zeilen wie die eigenen Zeilen dieser Ansicht beginnen, mit `| ` davor. */
+function ohneSchlusswort(text: string): string {
+    return text.replace(/^(?=(?:Ereignisse:|Offene Fragen:|Pfad: |gebaut: |weiter: |[ \t]*[KE]\d+ · ))/gm, '| ');
 }
 
 function istObjekt(wert: unknown): wert is Record<string, unknown> {

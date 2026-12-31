@@ -117,7 +117,7 @@ const WERKZEUGE: readonly Werkzeug[] = [
                         additionalProperties: false,
                         properties: {
                             title: { type: 'string', maxLength: 120, description: 'the question in one sentence' },
-                            text: { type: 'string', description: 'background, options, your suggestion' },
+                            text: { type: 'string', maxLength: 2000, description: 'background, options, your suggestion' },
                         },
                         required: ['title'],
                     },
