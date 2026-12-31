@@ -195,7 +195,12 @@ export class ProjektText {
     private static ereignis(e: ProjektEreignisZeile): string {
         const teile = [`E${e.nr}`, e.knoten ? `K${e.knoten}` : 'Projekt', e.art];
         if (e.statusNach) teile.push(`-> ${e.statusNach}`);
-        const kurz = [e.modell ? `[${einzeilig(e.modell)}]` : '', e.kurz ? einzeilig(e.kurz) : ''].filter(Boolean).join(' ');
+        const kurz = [
+            e.worker || e.modell ? `[${['Worker', e.modell ? einzeilig(e.modell) : ''].filter(Boolean).join(' ')}]` : '',
+            e.kurz ? einzeilig(e.kurz) : '',
+        ]
+            .filter(Boolean)
+            .join(' ');
         if (kurz) teile.push(kurz);
         return teile.join(TRENNER);
     }

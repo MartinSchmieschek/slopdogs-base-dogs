@@ -299,6 +299,10 @@ test('Worker-MCP: mehrere Stuecke, warten und nachsehen gehen mit den richtigen 
     assert.deepEqual(Object.keys(a.aufrufe.at(-1)!.args[1] as object), ['signal']);
     await rufe(a, 'extend_work', { task: 7 });
     assert.deepEqual(a.aufrufe.at(-1), { methode: 'verlaengern', args: [SCHLUESSEL, 7] });
+    const n = a.aufrufe.length;
+    for (const w of ['fetch_work', 'extend_work', 'return_work'])
+        for (const task of ['K2', '1', 0, 1.5]) assert.equal((await rufe(a, w, { task })).b.result.isError, true, `${w} ${task}`);
+    assert.equal(a.aufrufe.length, n, 'nie ein anderes Stueck');
     a.nichtsDa(true);
     assert.match(textVon(await rufe(a, 'fetch_work')), /You still hold K7/);
     a.nichtsDa(false);
@@ -347,9 +351,11 @@ test('Ansicht: Stufe und Faehigkeiten stehen auf einer eigenen Zeile, die Zeilen
     const z = { nr: 2, art: 'aufgabe', status: 'bereit', ver: 1, wartetAuf: 'mensch', titel: 'T', kurz: '', stufe: 3, braucht: ['web'] };
     const wartet = ProjektText.aus({ ansicht: 'wartet', titel: 'P', auf: 'mensch', zeilen: [z], weitere: 0 })!.text;
     assert.equal(wartet, 'P · wartet auf mensch\nK2 · aufgabe · bereit · v1 · wartet mensch · T\n  Worker: ab stark, web');
-    const ereignisse = [{ nr: 9, knoten: 2, art: 'gebaut', vonArt: 'agent', am: 1, statusNach: 'abnahme', kurz: 'fertig', modell: 'Opus' }];
+    const ereignisse = [
+        { nr: 9, knoten: 2, art: 'gebaut', vonArt: 'agent', am: 1, statusNach: 'abnahme', kurz: 'fertig', worker: true, modell: 'Opus' },
+    ];
     const detail = ProjektText.aus({ ansicht: 'detail', knoten: z, text: 'a\nWorker: jede Stufe', ereignisse })!.text;
     assert.match(detail, /^Worker: ab stark, web$/m);
     assert.match(detail, /^\| Worker: jede Stufe$/m);
-    assert.match(detail, /E9 · K2 · gebaut · -> abnahme · \[Opus\] fertig/);
+    assert.match(detail, /E9 · K2 · gebaut · -> abnahme · \[Worker Opus\] fertig/);
 });

@@ -85,6 +85,10 @@ const WARTEN_MAX_S = 45;
 const STUECK = { type: 'integer', description: 'the number K… of a piece you hold; needed if you hold more than one' };
 const zahl = (wert: unknown): number | undefined => (typeof wert === 'number' && Number.isInteger(wert) ? wert : undefined);
 
+/** `task` steht da, ist aber keine Nummer: nicht raten, sonst trifft es ein anderes Stueck. */
+const keineNummer = (args: Args): Antwort | null =>
+    args.task == null || (zahl(args.task) ?? 0) > 0 ? null : ungueltig('task must be a whole number, for example 7 for K7.');
+
 const ungueltig = (text: string): Antwort => ({ text: `invalid: ${text}`, fehler: true });
 
 const WERKZEUGE: readonly Werkzeug[] = [
@@ -105,6 +109,8 @@ const WERKZEUGE: readonly Werkzeug[] = [
             },
         }),
         tun: async (w, s, args, signal) => {
+            const falsch = keineNummer(args);
+            if (falsch) return falsch;
             const knoten = zahl(args.task);
             const warten = Math.min(Math.max(0, zahl(args.wait) ?? 0), WARTEN_MAX_S) * 1000;
             const e = await w.naechste(s, { ...(knoten ? { knoten } : {}), ...(warten ? { warten } : {}), signal });
@@ -210,13 +216,15 @@ const WERKZEUGE: readonly Werkzeug[] = [
         name: 'extend_work',
         description: 'Keeps a piece you hold for longer. Call it when the work takes longer than the time given by fetch_work.',
         inputSchema: schema({ task: STUECK }),
-        tun: async (w, s, args) => text(await w.verlaengern(s, zahl(args.task)), (d) => `Yours until ${new Date(d.bis).toISOString()}.`),
+        tun: async (w, s, args) =>
+            keineNummer(args) ?? text(await w.verlaengern(s, zahl(args.task)), (d) => `Yours until ${new Date(d.bis).toISOString()}.`),
     },
     {
         name: 'return_work',
         description: 'Gives a piece you hold back without a result, so that another worker can take it.',
         inputSchema: schema({ task: STUECK }),
-        tun: async (w, s, args) => text(await w.zurueckgeben(s, zahl(args.task)), (d) => `K${d.zurueckgegeben} given back.`),
+        tun: async (w, s, args) =>
+            keineNummer(args) ?? text(await w.zurueckgeben(s, zahl(args.task)), (d) => `K${d.zurueckgegeben} given back.`),
     },
     {
         name: 'read_project',
