@@ -6,6 +6,8 @@
 
 - Workers: any MCP program with any model can fetch work from a project and hand in results. The endpoint `/api/projekt/worker` is a small MCP server of its own (streamable HTTP, one JSON answer per POST) with `fetch_work`, `deliver_work`, `extend_work`, `return_work` and `read_project`. Only the worker's key counts there (`Authorization: Bearer sdworker_…`), never a session or a user token; at most 120 calls a minute per key. Everything a worker reads is English; texts from the project stand between two random marks.
 - Routes for the project owner (browser session only): `/:pid/worker` list and add, `/:pid/worker/:wid` change and remove, `/:pid/worker/:wid/schluessel` new key. The answer that makes a key carries ready lines for Claude Code, OpenCode and other programs.
+- What a worker reads quotes every project text with `> `; older rounds and questions beyond a fixed size are left out, with a note.
+- `ProjektDog`: titles and summaries always stay on one line, and lines of a long text that look like the view's own lines start with `| `, so no text can pass for another node.
 - Needs `host.projekte.worker` (server 0.18.0); on an older server these routes answer 404.
 
 ## 0.3.0
