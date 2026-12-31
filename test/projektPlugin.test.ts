@@ -58,7 +58,8 @@ function verwaltung(antwort: () => ProjektVerwaltungsErgebnis<unknown>): { proje
 function aufbau(antwort: () => ProjektVerwaltungsErgebnis<unknown> = () => ({ ok: true, daten: SICHT })) {
     const v = verwaltung(antwort);
     const host: ProjektPluginHost = { log: () => {}, projekte: v.projekte };
-    const routen = PROJEKT_PLUGIN.erzeuge(host).routen!;
+    // Der Worker-Zugang hat keine Anmeldung und eigene Tests (projektWorker.test.ts).
+    const routen = PROJEKT_PLUGIN.erzeuge(host).routen!.filter((r) => r.pfad !== '/worker');
     return { ...v, host, routen };
 }
 
@@ -89,12 +90,17 @@ test('Plugin: Name, Version, am Dog, genau die Routen aus der Spezifikation, all
     assert.deepEqual(liste, [
         'DELETE /:pid',
         'DELETE /:pid/bindungen/:kennel',
+        'DELETE /:pid/worker/:wid',
         'GET ',
         'GET /:pid',
+        'GET /:pid/worker',
         'POST ',
         'POST /:pid/bindungen',
         'POST /:pid/bindungen/:kennel/neu',
+        'POST /:pid/worker',
+        'POST /:pid/worker/:wid/schluessel',
         'PUT /:pid',
+        'PUT /:pid/worker/:wid',
     ]);
     for (const r of routen) {
         assert.equal(r.anmeldung, 'pflicht', r.pfad);
@@ -107,7 +113,7 @@ test('Plugin: Name, Version, am Dog, genau die Routen aus der Spezifikation, all
 });
 
 test('Plugin: ohne host.projekte jede Route 404 nicht_verfuegbar', async () => {
-    const routen = erzeugeProjektPlugin({ log: () => {} }).routen!;
+    const routen = erzeugeProjektPlugin({ log: () => {} }).routen!.filter((r) => r.pfad !== '/worker');
     for (const r of routen) {
         const a = await r.behandle(anfrage({ params: { pid: 'x', kennel: 'k' }, body: { titel: 't', kennel: 'k', art: 'voll' } }));
         assert.equal(a.status, 404, r.pfad);

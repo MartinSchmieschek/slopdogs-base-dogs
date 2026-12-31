@@ -7,7 +7,9 @@
  * geladenen Config steht.
  *
  *   - routen: unter /api/projekt (Liste, Anlegen, Sicht, Einstellen, Binden, Neu binden, Loesen, Loeschen) — alle
- *     `anmeldung: 'pflicht'` und nur Browser-Sitzung; sie rufen nur `host.projekte`, den Rest rechnet der Server
+ *     `anmeldung: 'pflicht'` und nur Browser-Sitzung; sie rufen nur `host.projekte`, den Rest rechnet der Server. Dazu die
+ *     Worker: der Besitzer traegt sie ein, sie holen und liefern ueber ihren eigenen MCP-Zugang `/api/projekt/worker`
+ *     (`workerMcp.ts`, Schluessel des Workers statt Anmeldung)
  *   - systemKennel: `projekt-beispiel` (Lead `ProjektBeispiel`), eine feste Beispielseite; fehlt der Dog in der Config, legt
  *     der Server ihn nicht an
  *   - werkzeuge (MCP, Actions): projekt_liste, projekt_anlegen, projekt_umbenennen, projekt_binden, projekt_loesen
@@ -23,6 +25,7 @@ import {
 } from '../typen';
 import { ProjektRouten } from './routen';
 import { projektWerkzeuge } from './werkzeuge';
+import { ProjektWorkerMcp } from './workerMcp';
 
 /** Name des Plugins: `/api/projekt`, `funktionen.projekt` in `/api/health`. */
 export const PROJEKT_PLUGIN_NAME = 'projekt';
@@ -38,7 +41,12 @@ export const PROJEKT_BEISPIEL_KENNEL: ProjektPluginSystemKennel = Object.freeze(
 
 /** Baut die Instanz. */
 export function erzeugeProjektPlugin(host: ProjektPluginHost): ProjektPluginInstanz {
-    return { routen: new ProjektRouten(host).liste(), werkzeuge: projektWerkzeuge(host), systemKennel: PROJEKT_BEISPIEL_KENNEL };
+    return {
+        // Der Worker-Zugang zuerst: `/worker` darf nie als `/:pid` gelten.
+        routen: [...new ProjektWorkerMcp(host).routen(), ...new ProjektRouten(host).liste()],
+        werkzeuge: projektWerkzeuge(host),
+        systemKennel: PROJEKT_BEISPIEL_KENNEL,
+    };
 }
 
 /** `static plugin` an `ProjektDog`. */

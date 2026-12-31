@@ -156,6 +156,60 @@ export interface IPluginProjekte {
     ): Promise<ProjektVerwaltungsErgebnis<ProjektSicht>>;
     loesen(nutzerId: string, pid: string, kennel: string): Promise<ProjektVerwaltungsErgebnis<ProjektSicht>>;
     loeschen(nutzerId: string, pid: string, titel: string): Promise<ProjektVerwaltungsErgebnis<{ geloescht: true }>>;
+    /** Worker (Server ab 0.18.0, nicht in core): fehlt auf aelteren Servern. */
+    readonly worker?: IPluginProjektWorker;
+}
+
+/** Was ein Worker tun darf: Aufgaben auf Klarheit pruefen, Freigegebenes bauen, Ergebnisse anderer pruefen. */
+export type ProjektWorkerRolle = 'planen' | 'bauen' | 'pruefen';
+
+export type ProjektWorkerErgebnis<T> =
+    { readonly ok: true; readonly daten: T } | { readonly ok: false; readonly fehler: string; readonly text: string };
+
+/** Ein Worker, wie ihn der Besitzer sieht (ms seit 1970). */
+export interface ProjektWorkerSicht {
+    readonly wid: string;
+    readonly name: string;
+    readonly rollen: readonly ProjektWorkerRolle[];
+    readonly einweisung: string;
+    /** null = noch nie verbunden. */
+    readonly gesehenAm: number | null;
+    readonly stueck: { readonly knoten: number; readonly zweck: ProjektWorkerRolle; readonly bis: number } | null;
+}
+
+/** Ein Stueck Arbeit mit allem, was der Worker dazu wissen muss. */
+export interface ProjektWorkerAuftrag {
+    readonly knoten: number;
+    readonly zweck: ProjektWorkerRolle;
+    readonly bis: number;
+    readonly projekt: string;
+    readonly titel: string;
+    readonly einweisung: string;
+    /** Von oben nach unten: der Weg vom Ziel bis zu dieser Aufgabe. */
+    readonly weg: readonly { readonly nr: number; readonly titel: string; readonly kurz: string }[];
+    readonly text: string;
+    readonly fragen: readonly { readonly nr: number; readonly frage: string; readonly antwort: string | null }[];
+    /** Was andere an dieser Aufgabe schon geliefert haben, aeltestes zuerst. */
+    readonly vorher: readonly { readonly art: string; readonly text: string }[];
+}
+
+/**
+ * Worker eines Projekts. Die Regeln (wer darf, wem gehoert ein Stueck, Fristen) rechnet der Server unter seiner Sperre. Oben die
+ * Verwaltung durch den Projekt-Besitzer; unten die Aufrufe eines Workers, der nur seinen Schluessel hat.
+ */
+export interface IPluginProjektWorker {
+    liste(nutzerId: string, pid: string): Promise<ProjektWorkerErgebnis<readonly ProjektWorkerSicht[]>>;
+    /** Der Schluessel steht nur in dieser Antwort und gilt, bis der Worker entfernt oder der Schluessel ersetzt wird. */
+    eintragen(nutzerId: string, pid: string, eingabe: unknown): Promise<ProjektWorkerErgebnis<{ wid: string; schluessel: string }>>;
+    aendern(nutzerId: string, pid: string, wid: string, eingabe: unknown): Promise<ProjektWorkerErgebnis<{ geaendert: true }>>;
+    neuerSchluessel(nutzerId: string, pid: string, wid: string): Promise<ProjektWorkerErgebnis<{ schluessel: string }>>;
+    entfernen(nutzerId: string, pid: string, wid: string): Promise<ProjektWorkerErgebnis<{ entfernt: true }>>;
+
+    naechste(schluessel: string): Promise<ProjektWorkerErgebnis<ProjektWorkerAuftrag | null>>;
+    verlaengern(schluessel: string): Promise<ProjektWorkerErgebnis<{ bis: number }>>;
+    zurueckgeben(schluessel: string): Promise<ProjektWorkerErgebnis<{ zurueckgegeben: number }>>;
+    liefern(schluessel: string, eingabe: unknown): Promise<ProjektWorkerErgebnis<{ knoten: number; status: string }>>;
+    lesen(schluessel: string, anfrage: unknown): Promise<ProjektWorkerErgebnis<unknown>>;
 }
 
 /** Wie `DOG_PLUGIN_VERSION` in core. */
@@ -171,6 +225,9 @@ export interface ProjektDogPlugin {
 /** Wie `IPluginHost`, soweit das Plugin ihn braucht (`projekte` gibt es ab core 0.3.10). */
 export interface ProjektPluginHost {
     log(stufe: 'info' | 'warn', text: string): void;
+    /** Basis nach aussen, z. B. `https://slopdogs.onrender.com`. */
+    basis?(): string;
+    now?(): number;
     readonly projekte?: IPluginProjekte;
 }
 
@@ -183,6 +240,8 @@ export interface ProjektPluginAnfrage {
     readonly roh: AsyncIterable<Uint8Array> | null;
     kopf(name: string): string | undefined;
     readonly signal: AbortSignal;
+    /** core 0.3.9: die Client-Adresse als Schluessel fuer Drosseln. */
+    readonly quelle?: string;
 }
 
 /** Wie `PluginAntwort`. */
