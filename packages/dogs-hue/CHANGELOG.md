@@ -1,6 +1,8 @@
----
-'@martinschmieschek/slopdogs-dogs-hue': minor
----
+# @martinschmieschek/slopdogs-dogs-hue
+
+## 0.4.0
+
+### Minor Changes
 
 - Plugin `hue`, for a server in your home network: with `HUE_BRIDGE_HOST` and `HUE_BRIDGE_USER` set, the server keeps reading the state of all lights from the bridge and can play animated light layers over your floor plan, also with no page open. Nothing moves until someone presses start. Without the two variables nothing changes: no routes, no requests to the bridge. Needs a server whose plugins have storage and pages (0.5.0 or newer; tested with 0.18.0).
 - Page `/api/hue` (German): layers (wave, breathing, campfire, sunrise, clouds and more) per room, and a planner for rooms, lights, light strips, sockets and furniture, as a plan and in 3D. Saved on the server, the same for every device.
