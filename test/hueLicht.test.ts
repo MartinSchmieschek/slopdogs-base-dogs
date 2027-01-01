@@ -97,8 +97,10 @@ class Nachbau implements IHueBridge {
 
     async setze(id: string, z: HueZustand): Promise<void> {
         if (id === this.lehntAb) throw new Error('abgelehnt');
+        // Wie die echte Bridge: nur Helligkeit an eine ausgeschaltete Lampe wird abgelehnt.
+        if (z.on === undefined && !this.lichter.get(id)!.on) throw new Error('device is set to off');
         this.befehle.push({ id, ...z });
-        this.aendere(id, { on: z.on, ...(z.bri ? { bri: z.bri } : {}) });
+        this.aendere(id, { ...(z.on === undefined ? {} : { on: z.on }), ...(z.bri ? { bri: z.bri } : {}) });
     }
 }
 
@@ -226,6 +228,22 @@ test('von Hand aus: bleibt aus, auch nach einem Neustart; an, sobald eine Ebene 
     await b.takt.speichere({ nr: nr + 1, szene: s, ebenen: [e, ebene('atmen', ['a', 'b'])] });
     await b.laufe(5_000);
     assert.ok(a.bridge.befehle.some((x) => x.id === '1' && x.on));
+});
+
+test('von Hand aus mitten in der Bewegung: kein Befehl schaltet sie wieder ein, gleich zu welchem Zeitpunkt', async () => {
+    for (let versatz = 0; versatz < 2_400; versatz += 130) {
+        const a = aufbau();
+        await a.laufe(500);
+        await a.richte([ebene('ruhe', ['a', 'b'], { staerke: 0.3 }), ebene('atmen', ['a', 'b'], { tempo: 1, staerke: 0.6 })]);
+        await a.laufe(5_000 + versatz);
+        // Im dunkelsten Moment ist sie schon aus; das laesst sich nicht unterscheiden.
+        if (!a.bridge.lichter.get('1')!.on) continue;
+        a.bridge.aendere('1', { on: false });
+        await a.laufe(30_000);
+        assert.equal(a.bridge.lichter.get('1')!.on, false, `Versatz ${versatz}`);
+        assert.equal((await a.lampe('1')).hand, true);
+        assert.equal(a.logs.length, 0);
+    }
 });
 
 test('von Hand wieder an: die Ebene uebernimmt', async () => {

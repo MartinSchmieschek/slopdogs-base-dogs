@@ -8,7 +8,8 @@ import { leseLampen, leseRaeume, type HueApiClient } from '../HuePlayground/hueS
 import type { HuePlaygroundLightEntry } from '../HuePlayground/types';
 
 export interface HueZustand {
-    readonly on: boolean;
+    /** Ohne `on` aendert sich nur die Helligkeit; ist die Lampe aus, lehnt die Bridge das ab und sie bleibt aus. */
+    readonly on?: boolean;
     /** 1..254 */
     readonly bri?: number;
     /** Ueberblendung in Zehntelsekunden. */

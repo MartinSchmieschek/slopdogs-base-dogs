@@ -332,9 +332,11 @@ export class HueTakt {
         if (!wahl) return;
         const { l, wert, dauer } = wahl;
         const aus = wert < HueTakt.AUS;
-        const zustand: HueZustand = aus
-            ? { on: false, transitiontime: Math.round(dauer * 10) }
-            : { on: true, bri: Math.max(1, Math.round(wert * 254)), transitiontime: Math.round(dauer * 10) };
+        // `on` nur, wenn sie wirklich angehen soll: sonst schaltete der naechste Befehl wieder ein, was jemand gerade ausgemacht hat.
+        const leuchtetSchon = !l.eilig && l.ziel !== null && l.ziel >= HueTakt.AUS;
+        const transitiontime = Math.round(dauer * 10);
+        const bri = Math.max(1, Math.round(wert * 254));
+        const zustand: HueZustand = aus ? { on: false, transitiontime } : { ...(leuchtetSchon ? {} : { on: true }), bri, transitiontime };
         if (!(await this.setze(l, zustand, jetzt))) return;
         const zeit = this.zeit(jetzt);
         l.von = HueTakt.ist(l, zeit);
@@ -405,6 +407,11 @@ export class HueTakt {
             return true;
         } catch (err) {
             l.sperre = jetzt + HueTakt.SPERRE_MS;
+            if (zustand.on === undefined) {
+                // Meist hat sie gerade jemand ausgeschaltet: gleich nachsehen, das Ziel bleibt fuer den Abgleich stehen.
+                this.naechsteAbfrage = Math.min(this.naechsteAbfrage, jetzt);
+                return false;
+            }
             l.ziel = null;
             this.log('warn', `[hue] Befehl an Lampe ${l.id} abgelehnt (${(err as Error)?.name ?? 'Fehler'})`);
             return false;
