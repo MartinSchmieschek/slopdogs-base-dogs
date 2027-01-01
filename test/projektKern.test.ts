@@ -223,6 +223,21 @@ test('Umzug: genau einmal — Geloeschtes kommt nicht zurueck, Gescheitertes ver
     assert.equal(tabellen.gelesen, gelesen, 'nach dem Umzug liest niemand mehr die Tabellen');
 });
 
+test('Umzug: fehlt eine Nummer, zieht das Projekt nicht um (mit Warnung), statt Eintraege still zu verlieren', async () => {
+    const speicher = new RamSpeicher();
+    const ganz = alt('aaaaaaaaaaaa', 'Ganz');
+    const ohneKnoten = alt('bbbbbbbbbbbb', 'Knoten fehlt');
+    const ohneEreignis = alt('cccccccccccc', 'Ereignis fehlt');
+    const tabellen = new Tabellen([
+        ganz,
+        { ...ohneKnoten, knoten: ohneKnoten.knoten.filter((k) => k.nr !== 2) },
+        { ...ohneEreignis, ereignisse: ohneEreignis.ereignisse.slice(1) },
+    ]);
+    const { instanz, log } = starte({ transaktionsSpeicher: () => speicher, kennels: new Kennels(), altbestand: tabellen });
+    assert.deepEqual(await titel(instanz), ['Ganz']);
+    for (const pid of ['bbbbbbbbbbbb', 'cccccccccccc']) assert.ok(log.some((t) => t.includes(pid)));
+});
+
 test('Umzug: zwei Prozesse zugleich — was der schnellere schon geaendert oder geloescht hat, bleibt so', async () => {
     const speicher = new RamSpeicher();
     const tabellen = (bremse: number) => {

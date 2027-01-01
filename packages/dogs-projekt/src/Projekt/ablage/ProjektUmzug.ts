@@ -92,12 +92,20 @@ export class ProjektUmzug {
     }
 
     private static ergaenzt(alt: ProjektAbzug | null): ProjektAbzug | null {
-        return (
-            alt && {
-                ...alt,
-                knoten: alt.knoten.map((k) => ({ ...KNOTEN_NEU, ...k })),
-                ereignisse: alt.ereignisse.map((e) => ({ ...EREIGNIS_NEU, ...e })),
-            }
-        );
+        if (!alt) return null;
+        ProjektUmzug.pruefeNummern(alt.knoten, alt.kopf.knotenNr);
+        ProjektUmzug.pruefeNummern(alt.ereignisse, alt.kopf.ereignisNr);
+        return {
+            ...alt,
+            knoten: alt.knoten.map((k) => ({ ...KNOTEN_NEU, ...k })),
+            ereignisse: alt.ereignisse.map((e) => ({ ...EREIGNIS_NEU, ...e })),
+        };
+    }
+
+    /** Die Ablage rechnet mit 1..n ohne Luecke; was nicht passt, verschwaende still. Lieber zieht das Projekt nicht um. */
+    private static pruefeNummern(zeilen: readonly { readonly nr: number }[], bis: number): void {
+        const nummern = new Set(zeilen.map((z) => z.nr));
+        const luecke = nummern.size !== bis || Array.from({ length: bis }, (_, i) => i + 1).some((nr) => !nummern.has(nr));
+        if (luecke) throw new RangeError('Nummern nicht lueckenlos');
     }
 }

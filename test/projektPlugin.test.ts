@@ -218,9 +218,11 @@ test('Verwaltungsseite: drei feste Routen vor `/:pid`, nichts inline (CSP), das 
     const seiten = routen.filter((r) => r.pfad.startsWith('/verwaltung'));
     assert.deepEqual(
         seiten.map((r) => r.pfad),
-        ['/verwaltung', '/verwaltung/stil.css', '/verwaltung/seite.js'],
+        ['/verwaltung', '/verwaltung/stil', '/verwaltung/skript'],
     );
     assert.ok(routen.indexOf(seiten[0]) < routen.findIndex((r) => r.methode === 'GET' && r.pfad === '/:pid'));
+    // Die Form, die der Server verlangt (PluginRegistry.ROUTEN_PFAD_RX); was nicht passt, faellt dort still weg.
+    for (const r of routen) assert.match(r.pfad, /^(?:\/(?:[a-z0-9][a-z0-9-]{0,63}|:[A-Za-z][A-Za-z0-9]{0,31}))*$/);
     const [html, css, js] = await Promise.all(seiten.map(async (r) => (await r.behandle({} as never)).seite!));
     assert.deepEqual([html.art, css.art, js.art], ['html', 'css', 'javascript']);
     assert.doesNotMatch(html.inhalt, /<style|style=|<script>|\son\w+=/);

@@ -10,6 +10,7 @@
 
 import type { ProjektPluginAntwort, ProjektPluginRoute } from '../typen';
 
+/** Ohne Punkte: der Server nimmt nur `[a-z0-9-]` je Pfadteil. */
 const PFAD = '/verwaltung';
 
 const HTML = `<!doctype html>
@@ -18,13 +19,13 @@ const HTML = `<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Projects</title>
-<link rel="stylesheet" href="/api/projekt${PFAD}/stil.css">
+<link rel="stylesheet" href="/api/projekt${PFAD}/stil">
 </head>
 <body>
 <header><a href="#/">Projects</a><a href="/">SlopDogs</a></header>
 <main id="seite"><p class="leise">Loading…</p></main>
 <p id="meldung" role="status" hidden></p>
-<script src="/api/projekt${PFAD}/seite.js"></script>
+<script src="/api/projekt${PFAD}/skript"></script>
 </body>
 </html>
 `;
@@ -491,5 +492,5 @@ export function verwaltungSeiten(): ProjektPluginRoute[] {
         anmeldung: 'frei',
         behandle: async (): Promise<ProjektPluginAntwort> => ({ status: 200, json: null, seite: { art, inhalt } }),
     });
-    return [seite('', 'html', HTML), seite('/stil.css', 'css', STIL), seite('/seite.js', 'javascript', SKRIPT)];
+    return [seite('', 'html', HTML), seite('/stil', 'css', STIL), seite('/skript', 'javascript', SKRIPT)];
 }
