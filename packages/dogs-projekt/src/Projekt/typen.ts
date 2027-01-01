@@ -11,6 +11,7 @@
  * `{ ok: true, projekt, daten }`, und `daten` hat GENAU eine dieser Formen. Das Paket baut daraus den Text
  * (`ProjektText`), der Server baut die Daten. Eine unbekannte Form wird nie geraten, sondern als `ungueltig` gemeldet.
  */
+import type { IPluginKennels, IPluginTransaktionsSpeicher, IProjektLaufAnbieter, ProjektAltbestand, ProjektLaufUmgebung } from './host';
 
 // ---------------------------------------------------------------------------------------------------------------
 //  Teil 1: Spiegel der core-Typen
@@ -156,6 +157,129 @@ export interface IPluginProjekte {
     ): Promise<ProjektVerwaltungsErgebnis<ProjektSicht>>;
     loesen(nutzerId: string, pid: string, kennel: string): Promise<ProjektVerwaltungsErgebnis<ProjektSicht>>;
     loeschen(nutzerId: string, pid: string, titel: string): Promise<ProjektVerwaltungsErgebnis<{ geloescht: true }>>;
+    /** Worker (nicht in core). */
+    readonly worker?: IPluginProjektWorker;
+}
+
+/** Was ein Worker tun darf: Fragen eines Planers recherchieren, Aufgaben auf Klarheit pruefen, Freigegebenes bauen, Ergebnisse anderer pruefen. */
+export type ProjektWorkerRolle = 'recherchieren' | 'planen' | 'bauen' | 'pruefen';
+
+export type ProjektWorkerErgebnis<T> =
+    { readonly ok: true; readonly daten: T } | { readonly ok: false; readonly fehler: string; readonly text: string };
+
+/** Ein Worker, wie ihn der Besitzer sieht (ms seit 1970). */
+export interface ProjektWorkerSicht {
+    readonly wid: string;
+    readonly name: string;
+    readonly rollen: readonly ProjektWorkerRolle[];
+    readonly einweisung: string;
+    readonly modell: string;
+    /** 1 leicht, 2 mittel, 3 stark. */
+    readonly stufe: number;
+    readonly kann: readonly string[];
+    /** So viele Stuecke darf er zugleich halten. */
+    readonly gleichzeitig: number;
+    /** null = noch nie verbunden. */
+    readonly gesehenAm: number | null;
+    readonly stuecke: readonly ProjektWorkerStueck[];
+}
+
+export interface ProjektWorkerProjekt {
+    readonly pid: string;
+    readonly titel: string;
+}
+
+/** Ein Worker im Pool seines Besitzers, mit den Projekten, in denen er arbeitet. */
+export interface ProjektWorkerPoolSicht extends ProjektWorkerSicht {
+    readonly projekte: readonly ProjektWorkerProjekt[];
+}
+
+/** Ein Stueck, das ein Worker gerade in der Hand hat. */
+export interface ProjektWorkerStueck {
+    /** pid */
+    readonly projekt: string;
+    readonly knoten: number;
+    readonly zweck: ProjektWorkerRolle;
+    readonly bis: number;
+}
+
+/** Die Worker eines Projekts und die freigegebenen Aufgaben, fuer die keiner von ihnen reicht. */
+export interface ProjektWorkerUebersicht {
+    readonly worker: readonly ProjektWorkerSicht[];
+    readonly ohneWorker: readonly {
+        readonly knoten: number;
+        readonly titel: string;
+        readonly stufe: number | null;
+        readonly braucht: readonly string[];
+        /** Es gibt passende Worker, aber keiner hat sich in den letzten 24 h gemeldet. */
+        readonly still: boolean;
+        /** Eine Frage an die Recherche, keine Aufgabe. */
+        readonly recherche: boolean;
+    }[];
+}
+
+/** Ein Stueck Arbeit mit allem, was der Worker dazu wissen muss. */
+export interface ProjektWorkerAuftrag {
+    readonly knoten: number;
+    readonly zweck: ProjektWorkerRolle;
+    readonly bis: number;
+    readonly projekt: string;
+    /** Nur, wenn der Worker in mehreren Projekten arbeitet: dann gehoert sie beim Abliefern dazu. */
+    readonly pid?: string;
+    readonly titel: string;
+    readonly einweisung: string;
+    /** Von oben nach unten: der Weg vom Ziel bis zu dieser Aufgabe. */
+    readonly weg: readonly { readonly nr: number; readonly titel: string; readonly kurz: string }[];
+    readonly text: string;
+    readonly fragen: readonly {
+        readonly nr: number;
+        readonly frage: string;
+        readonly antwort: string | null;
+        readonly von?: 'mensch' | 'recherche';
+    }[];
+    /** Was andere an dieser Aufgabe schon geliefert haben, aeltestes zuerst. */
+    readonly vorher: readonly { readonly art: string; readonly text: string; readonly modell?: string }[];
+    /** Nur planen: was die Bauer des Projekts koennen, und ob jemand recherchiert. */
+    readonly team?: {
+        readonly bauer: readonly { readonly stufe: number; readonly kann: readonly string[] }[];
+        readonly recherche: boolean;
+    };
+}
+
+/**
+ * Der Worker-Pool eines Nutzers. Jeder Worker gehoert dem, der ihn eintraegt; dessen Projekte waehlen daraus. Oben die Verwaltung
+ * durch den Besitzer; unten die Aufrufe eines Workers, der nur seinen Schluessel hat. `projekt` (pid) braucht er nur, wenn er in
+ * mehreren Projekten arbeitet und es sonst nicht eindeutig ist.
+ */
+export interface IPluginProjektWorker {
+    pool(nutzerId: string): Promise<ProjektWorkerErgebnis<{ readonly worker: readonly ProjektWorkerPoolSicht[] }>>;
+    /**
+     * `eingabe.projekte` = gleich in diese Projekte (pids); die Antwort nennt die, in denen es geklappt hat. Der Schluessel steht nur
+     * in dieser Antwort und gilt, bis der Worker entfernt oder der Schluessel ersetzt wird.
+     */
+    eintragen(
+        nutzerId: string,
+        eingabe: unknown,
+    ): Promise<ProjektWorkerErgebnis<{ wid: string; schluessel: string; projekte: readonly string[] }>>;
+    aendern(nutzerId: string, wid: string, eingabe: unknown): Promise<ProjektWorkerErgebnis<{ geaendert: true }>>;
+    neuerSchluessel(nutzerId: string, wid: string): Promise<ProjektWorkerErgebnis<{ schluessel: string }>>;
+    entfernen(nutzerId: string, wid: string): Promise<ProjektWorkerErgebnis<{ entfernt: true }>>;
+
+    liste(nutzerId: string, pid: string): Promise<ProjektWorkerErgebnis<ProjektWorkerUebersicht>>;
+    zuordnen(nutzerId: string, pid: string, wid: string): Promise<ProjektWorkerErgebnis<{ zugeordnet: true }>>;
+    herausnehmen(nutzerId: string, pid: string, wid: string): Promise<ProjektWorkerErgebnis<{ herausgenommen: true }>>;
+
+    /** `knoten` = ein gehaltenes Stueck noch einmal; `warten` = so viele ms offen halten, bis etwas da ist. */
+    naechste(
+        schluessel: string,
+        wunsch?: { readonly knoten?: number; readonly projekt?: string; readonly warten?: number; readonly signal?: AbortSignal },
+    ): Promise<ProjektWorkerErgebnis<ProjektWorkerAuftrag | null>>;
+    haelt(schluessel: string): Promise<ProjektWorkerErgebnis<readonly ProjektWorkerStueck[]>>;
+    projekte(schluessel: string): Promise<ProjektWorkerErgebnis<readonly ProjektWorkerProjekt[]>>;
+    verlaengern(schluessel: string, knoten?: number, projekt?: string): Promise<ProjektWorkerErgebnis<{ bis: number }>>;
+    zurueckgeben(schluessel: string, knoten?: number, projekt?: string): Promise<ProjektWorkerErgebnis<{ zurueckgegeben: number }>>;
+    liefern(schluessel: string, eingabe: unknown): Promise<ProjektWorkerErgebnis<{ knoten: number; status: string }>>;
+    lesen(schluessel: string, anfrage: unknown): Promise<ProjektWorkerErgebnis<unknown>>;
 }
 
 /** Wie `DOG_PLUGIN_VERSION` in core. */
@@ -168,10 +292,16 @@ export interface ProjektDogPlugin {
     erzeuge(host: ProjektPluginHost): ProjektPluginInstanz;
 }
 
-/** Wie `IPluginHost`, soweit das Plugin ihn braucht (`projekte` gibt es ab core 0.3.10). */
+/** Wie `IPluginHost`, soweit das Plugin ihn braucht; `transaktionsSpeicher` und `kennels` ab Server 0.18.0. */
 export interface ProjektPluginHost {
     log(stufe: 'info' | 'warn', text: string): void;
-    readonly projekte?: IPluginProjekte;
+    /** Basis nach aussen, z. B. `https://slopdogs.onrender.com`. */
+    basis?(): string;
+    now?(): number;
+    transaktionsSpeicher?(): IPluginTransaktionsSpeicher;
+    /** Nur, wenn die Config des Servers diesem Paket das Recht `kennels` gibt. */
+    readonly kennels?: IPluginKennels;
+    readonly altbestand?: ProjektAltbestand;
 }
 
 /** Wie `PluginAnfrage`. */
@@ -183,6 +313,8 @@ export interface ProjektPluginAnfrage {
     readonly roh: AsyncIterable<Uint8Array> | null;
     kopf(name: string): string | undefined;
     readonly signal: AbortSignal;
+    /** core 0.3.9: die Client-Adresse als Schluessel fuer Drosseln. */
+    readonly quelle?: string;
 }
 
 /** Wie `PluginAntwort`. */
@@ -190,6 +322,8 @@ export interface ProjektPluginAntwort {
     readonly status: number;
     readonly json: unknown;
     readonly kopf?: Readonly<Record<string, string>>;
+    /** core 0.3.9: statt JSON eine Seite; Typ und CSP setzt der Server. */
+    readonly seite?: { readonly art: 'html' | 'javascript' | 'css'; readonly inhalt: string };
 }
 
 /** Wie `PluginRoute`. */
@@ -230,6 +364,11 @@ export interface ProjektPluginInstanz {
     readonly werkzeuge?: readonly ProjektPluginWerkzeug[];
     readonly routen?: readonly ProjektPluginRoute[];
     readonly systemKennel?: ProjektPluginSystemKennel;
+    /** Das Projekt eines Laufs; der Server ruft es nur fuer Dog-Klassen aus diesem Paket. */
+    projektLauf?(umgebung: ProjektLaufUmgebung): IProjektLaufAnbieter;
+    start?(): Promise<void>;
+    /** Der Server faehrt herunter. */
+    schliesse?(): Promise<void>;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -275,6 +414,9 @@ export interface ProjektZeile {
      * `abnahme`. Nur ab Rolle editor — Lesende und Anonyme bekommen das Feld nie.
      */
     readonly versionen?: readonly ProjektVersionVerweis[];
+    /** Mindeststufe des Workers (1 leicht, 2 mittel, 3 stark) und noetige Faehigkeiten; fehlt = jeder. */
+    readonly stufe?: number;
+    readonly braucht?: readonly string[];
 }
 
 /** Fortsetzung von `wartet`: die naechste Seite beginnt nach dem Knoten `vor` mit geaendertAm `am` (Query `vor`, `am`). */
@@ -298,6 +440,10 @@ export interface ProjektEreignisZeile {
     readonly am: number;
     readonly statusNach: string | null;
     readonly kurz: string;
+    /** Von einem Worker, nicht von einem Menschen (auch nicht von dessen KI). */
+    readonly worker?: true;
+    /** Nur Worker: mit welchem Modell. */
+    readonly modell?: string;
 }
 
 /**
@@ -332,6 +478,8 @@ export interface ProjektDetailDaten {
         /** Ein Worker haelt die Aufgabe (`in_arbeit`) — wer, verraet der Server nicht (keine Nutzer-ID). */
         readonly genommen: boolean;
         /** Der Lesende ist selbst der Halter. */
+        /** Name des zugewiesenen Workers; nur ab editor. */
+        readonly fuer?: string;
         readonly vonDir: boolean;
     };
     readonly text: string;
@@ -353,6 +501,37 @@ export interface ProjektVerlaufDaten {
     readonly fortsetzung: number | null;
 }
 
+/** Die Varianten eines Vergleichs nebeneinander (`vergleich`, nur ab editor). */
+export interface ProjektVergleichDaten {
+    readonly ansicht: 'vergleich';
+    readonly titel: string;
+    readonly knoten: ProjektZeile;
+    readonly varianten: readonly (ProjektZeile & {
+        /** Name des Workers; '' = er ist nicht mehr eingetragen. */
+        readonly worker: string;
+        readonly modell: string;
+        /** Vom Uebernehmen bis zum Ergebnis, ms. */
+        readonly dauer: number | null;
+        readonly ergebnis: string;
+        readonly befunde: readonly { readonly modell: string; readonly text: string }[];
+    })[];
+}
+
+/** Die Worker des Projekts (`worker`, nur ab editor): wen man beim Freigeben nennen kann. */
+export interface ProjektWorkerDaten {
+    readonly ansicht: 'worker';
+    readonly titel: string;
+    readonly worker: readonly {
+        readonly name: string;
+        readonly modell: string;
+        readonly stufe: number;
+        readonly kann: readonly string[];
+        readonly rollen: readonly string[];
+        readonly gesehenAm: number | null;
+        readonly haelt: readonly number[];
+    }[];
+}
+
 /**
  * Ergebnis einer Schreiboperation. `knoten`/`ver`/`status`/`wartetAuf` = der Knoten NACH der Operation (bei
  * `einwerfen`/`anlegen`/`eingang_uebernehmen` der neue Knoten); `ereignis` = Nr des (ersten) Ereignisses;
@@ -369,7 +548,8 @@ export interface ProjektSchreibDaten {
     readonly angelegt?: readonly number[];
 }
 
-export type ProjektDaten = ProjektListeDaten | ProjektDetailDaten | ProjektVerlaufDaten | ProjektSchreibDaten;
+export type ProjektDaten =
+    ProjektListeDaten | ProjektDetailDaten | ProjektVerlaufDaten | ProjektVergleichDaten | ProjektWorkerDaten | ProjektSchreibDaten;
 
 /**
  * `aktuell` bei `konflikt`: der Stand des Knotens, gegen den die Operation lief (`ver` ist die aktuelle Version).

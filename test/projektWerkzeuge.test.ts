@@ -5,7 +5,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { erzeugeProjektPlugin, type IPluginProjekte, type ProjektPluginWerkzeugErgebnis } from '@martinschmieschek/slopdogs-dogs-projekt';
+import { type IPluginProjekte, type ProjektPluginWerkzeugErgebnis } from '@martinschmieschek/slopdogs-dogs-projekt';
+import { projektPluginTeile } from '../packages/dogs-projekt/dist/Projekt/plugin/plugin';
 
 const SICHT = {
     pid: 'abc123def456',
@@ -38,7 +39,7 @@ function aufbau(antwort: unknown = { ok: true, daten: SICHT }) {
             },
         ]),
     ) as unknown as IPluginProjekte;
-    const werkzeuge = erzeugeProjektPlugin({ log: () => {}, projekte }).werkzeuge!;
+    const werkzeuge = projektPluginTeile({ log: () => {}, projekte }).werkzeuge!;
     const rufe = (name: string, args: Record<string, unknown>, nutzerId: string | null = 'alice'): Promise<ProjektPluginWerkzeugErgebnis> =>
         werkzeuge.find((w) => w.name === name)!.behandle(args, { nutzerId });
     return { aufrufe, werkzeuge, rufe };
@@ -66,7 +67,7 @@ test('genau fuenf Werkzeuge, keins loescht oder stellt ein', () => {
 
 test('ohne Nutzer oder ohne host.projekte: Fehler, kein Aufruf', async () => {
     const { rufe, aufrufe } = aufbau();
-    const ohne = erzeugeProjektPlugin({ log: () => {} }).werkzeuge!;
+    const ohne = projektPluginTeile({ log: () => {} }).werkzeuge!;
     for (const [name, args] of Object.entries(GUELTIG)) {
         const r = await rufe(name, args, null);
         assert.ok(!r.ok && r.fehler.startsWith('no_identity: '), name);

@@ -25,8 +25,10 @@ import {
     type ProjektPfadStueck,
     type ProjektSchreibDaten,
     type ProjektVerlaufDaten,
+    type ProjektVergleichDaten,
     type ProjektVersionVerweis,
     type ProjektWartetFortsetzung,
+    type ProjektWorkerDaten,
     type ProjektZaehler,
     type ProjektZeile,
 } from '../typen';
@@ -34,6 +36,7 @@ import {
 /** Platz am Ende fuer die Schlusszeilen (`+N weitere`, `weiter: ...`). */
 const SCHLUSS_PLATZ = 90;
 const TRENNER = ' · ';
+const STUFEN: Readonly<Record<number, string>> = { 1: 'leicht', 2: 'mittel', 3: 'stark' };
 
 /** Was aus den Daten wird: Text, Rest und Fortsetzung. */
 export interface ProjektTextErgebnis {
@@ -56,6 +59,10 @@ export class ProjektText {
                 return istObjekt(d.knoten) ? ProjektText.detail(d) : null;
             case 'verlauf':
                 return Array.isArray(d.ereignisse) ? ProjektText.verlauf(d) : null;
+            case 'vergleich':
+                return Array.isArray(d.varianten) && istObjekt(d.knoten) ? ProjektText.vergleich(d) : null;
+            case 'worker':
+                return Array.isArray(d.worker) ? ProjektText.worker(d) : null;
             case 'schreiben':
                 return Number.isInteger(d.knoten) ? { text: ProjektText.schreiben(d) } : null;
             default:
@@ -67,7 +74,7 @@ export class ProjektText {
     static zeile(z: ProjektZeile): string {
         const teile = [`K${z.nr}`, z.art, z.status, `v${z.ver}`];
         if (z.wartetAuf) teile.push(`wartet ${z.wartetAuf}`);
-        teile.push(z.titel);
+        teile.push(einzeilig(z.titel));
         return teile.join(TRENNER);
     }
 
@@ -97,8 +104,9 @@ export class ProjektText {
         const wartet = d.ansicht === 'wartet';
         const zeilen = d.zeilen.map((z) => {
             let text = ProjektText.zeile(z);
-            if (wartet && typeof z.kurz === 'string' && z.kurz) text += ` — ${z.kurz}`;
+            if (wartet && typeof z.kurz === 'string' && z.kurz) text += ` — ${einzeilig(z.kurz)}`;
             if (z.zaehler) text += ` ${ProjektText.zaehler(z.zaehler)}`;
+            if (z.stufe || z.braucht?.length) text += `\n  ${ProjektText.bedarf(z)}`;
             if (wartet && z.pfad?.length) text += `\n  in: ${ProjektText.pfad(z.pfad)}`;
             if (z.versionen?.length) text += `\n  ${ProjektText.versionen(z.versionen)}`;
             return text;
@@ -149,8 +157,14 @@ export class ProjektText {
         return teile.length ? `[${teile.join(TRENNER)}]` : '[leer]';
     }
 
+    /** `Worker: ab mittel, web, code` — wer die Aufgabe bauen darf. */
+    private static bedarf(z: ProjektZeile): string {
+        const stufe = z.stufe && z.stufe > 1 ? `ab ${STUFEN[z.stufe] ?? z.stufe}` : 'jede Stufe';
+        return `Worker: ${[stufe, ...(z.braucht ?? [])].join(', ')}`;
+    }
+
     private static pfad(pfad: readonly ProjektPfadStueck[]): string {
-        return pfad.map((p) => `K${p.nr} ${p.titel}`).join(' > ');
+        return pfad.map((p) => `K${p.nr} ${einzeilig(p.titel)}`).join(' > ');
     }
 
     private static detail(d: ProjektDetailDaten): ProjektTextErgebnis {
@@ -159,7 +173,9 @@ export class ProjektText {
         const gehalten = k.vonDir ? ' (genommen, von dir)' : k.genommen ? ' (genommen)' : '';
         const kopf: string[] = [ProjektText.zeile(k) + gehalten];
         if (k.pfad?.length) kopf.push(`Pfad: ${ProjektText.pfad(k.pfad)}`);
-        if (k.kurz) kopf.push(k.kurz);
+        if (k.kurz) kopf.push(ohneSchlusswort(einzeilig(k.kurz)));
+        if (k.stufe || k.braucht?.length) kopf.push(ProjektText.bedarf(k));
+        if (k.fuer) kopf.push(`Zugewiesen: ${einzeilig(k.fuer)}`);
         if (k.versionen?.length) kopf.push(ProjektText.versionen(k.versionen));
         const rest: string[] = [];
         if (d.fragen?.length) rest.push('Offene Fragen:', ...d.fragen.map((f) => `  ${ProjektText.zeile(f)}`));
@@ -169,11 +185,13 @@ export class ProjektText {
         const nebenbei = [...kopf, ...rest].join('\n').length + 40;
         const platz = Math.max(200, PROJEKT_TEXT_BUDGET - nebenbei - SCHLUSS_PLATZ);
         const vollText = typeof d.text === 'string' ? d.text : '';
-        const gezeigt = vollText.slice(0, platz);
+        let gezeigt = vollText.slice(0, platz);
+        // Das Einruecken macht den Text laenger: so lange kuerzen, bis er wieder in den Platz passt.
+        for (let zuViel = 1; (zuViel = ohneSchlusswort(gezeigt).length - platz) > 0;) gezeigt = gezeigt.slice(0, -zuViel);
         const naechstes = gezeigt.length < vollText.length ? (d.textAb ?? 0) + gezeigt.length : (d.fortsetzung ?? null);
 
         const zeilen = [...kopf];
-        if (gezeigt) zeilen.push('', gezeigt);
+        if (gezeigt) zeilen.push('', ohneSchlusswort(gezeigt));
         if (rest.length) zeilen.push('', ...rest);
         let text = zeilen.join('\n');
         if (naechstes === null) return { text: klemme(text) };
@@ -184,8 +202,56 @@ export class ProjektText {
     private static ereignis(e: ProjektEreignisZeile): string {
         const teile = [`E${e.nr}`, e.knoten ? `K${e.knoten}` : 'Projekt', e.art];
         if (e.statusNach) teile.push(`-> ${e.statusNach}`);
-        if (e.kurz) teile.push(e.kurz);
+        const kurz = [
+            e.worker || e.modell ? `[${['Worker', e.modell ? einzeilig(e.modell) : ''].filter(Boolean).join(' ')}]` : '',
+            e.kurz ? einzeilig(e.kurz) : '',
+        ]
+            .filter(Boolean)
+            .join(' ');
+        if (kurz) teile.push(kurz);
         return teile.join(TRENNER);
+    }
+
+    /** Jede Variante bekommt gleich viel Platz; ein gekuerztes Ergebnis nennt, wo es ganz steht. */
+    private static vergleich(d: ProjektVergleichDaten): ProjektTextErgebnis {
+        const kopf = `Vergleich ${ProjektText.zeile(d.knoten)}`;
+        const platz = Math.floor((PROJEKT_TEXT_BUDGET - kopf.length - SCHLUSS_PLATZ) / Math.max(1, d.varianten.length));
+        const teile = d.varianten.map((v) => {
+            const wer = [einzeilig(v.worker) || 'entfernt', v.modell ? einzeilig(v.modell) : '', v.dauer === null ? '' : dauer(v.dauer)];
+            const wo = [`\n${ProjektText.zeile(v)}`, `Worker: ${wer.filter(Boolean).join(TRENNER)}`].join('\n');
+            const mehr = `\n… (ganz: ansicht=detail knoten=${v.nr})`;
+            // Lange Namen duerfen dem Hinweis auf das ganze Ergebnis nicht den Platz nehmen.
+            const je = Math.floor((platz - wo.length - mehr.length - 40) / Math.max(1, v.befunde.length));
+            const befunde = v.befunde.map((b) =>
+                kuerze(`Gutachten${b.modell ? ` [${einzeilig(b.modell)}]` : ''}: ${einzeilig(b.text)}`, Math.min(140, Math.max(20, je))),
+            );
+            const zeilen = [wo, ...befunde].join('\n');
+            // Jede Zeile des Berichts ist gekennzeichnet: keine kann wie ein Gutachten oder eine Zeile dieser Ansicht aussehen.
+            const ergebnis = v.ergebnis ? umbrueche(v.ergebnis).replace(/^/gm, '| ') : '';
+            if (!ergebnis) return zeilen;
+            const frei = Math.max(0, platz - zeilen.length - mehr.length - 12);
+            return `${zeilen}\nErgebnis:\n${ergebnis.length > frei ? `${ergebnis.slice(0, frei)}${mehr}` : ergebnis}`;
+        });
+        return { text: klemme([kopf, ...teile].join('\n')) };
+    }
+
+    private static worker(d: ProjektWorkerDaten): ProjektTextErgebnis {
+        const zeilen = d.worker.map((w) =>
+            [
+                einzeilig(w.name),
+                einzeilig(w.modell),
+                STUFEN[w.stufe] ?? String(w.stufe),
+                w.rollen.join(', '),
+                w.kann.length ? `kann ${w.kann.join(', ')}` : '',
+                w.gesehenAm === null ? 'noch nie verbunden' : `zuletzt vor ${dauer(Date.now() - w.gesehenAm)}`,
+                w.haelt.length ? `hat ${w.haelt.map((nr) => `K${nr}`).join(', ')}` : '',
+            ]
+                .filter(Boolean)
+                .join(TRENNER),
+        );
+        const { text, ausgelassen } = einpassen('Worker', zeilen);
+        if (!zeilen.length) return { text: `${text}\n(keine)` };
+        return ausgelassen > 0 ? { text: `${text}\n+${ausgelassen} weitere`, weitere: ausgelassen } : { text };
     }
 
     private static verlauf(d: ProjektVerlaufDaten): ProjektTextErgebnis {
@@ -204,6 +270,18 @@ export class ProjektText {
     }
 }
 
+function kuerze(text: string, grenze: number): string {
+    return text.length <= grenze ? text : `${text.slice(0, grenze - 1)}…`;
+}
+
+/** Eine Dauer in der groebsten passenden Einheit. */
+function dauer(ms: number): string {
+    const min = Math.max(0, ms) / 60_000;
+    if (min < 1) return `${Math.round(min * 60)} s`;
+    if (min < 120) return `${Math.round(min)} min`;
+    return min < 2880 ? `${Math.round(min / 60)} h` : `${Math.round(min / 1440)} Tagen`;
+}
+
 /** Kopf und so viele Zeilen, wie ins Budget passen (mindestens eine); der Rest wird gezaehlt. */
 function einpassen(kopf: string, zeilen: readonly string[]): { text: string; ausgelassen: number; gezeigt: number } {
     const grenze = PROJEKT_TEXT_BUDGET - SCHLUSS_PLATZ;
@@ -220,6 +298,24 @@ function einpassen(kopf: string, zeilen: readonly string[]): { text: string; aus
 /** Haelt das Budget auch dann, wenn eine einzelne Zeile zu lang ist. */
 function klemme(text: string): string {
     return text.length <= PROJEKT_TEXT_BUDGET ? text : `${text.slice(0, PROJEKT_TEXT_BUDGET - 1)}…`;
+}
+
+/** Titel und Kurzfassungen auf einer Zeile: ein Umbruch darin taeuschte einen weiteren Knoten vor (auch im Altbestand). */
+function einzeilig(text: string): string {
+    return String(text).replace(/[\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]+/gu, ' ');
+}
+
+/** Langtext, dessen Zeilen wie die eigenen Zeilen dieser Ansicht beginnen, mit `| ` davor. */
+function ohneSchlusswort(text: string): string {
+    return umbrueche(text).replace(
+        /^(?=[^\p{L}\p{N}\n]*(?:Ereignisse:|Offene Fragen:|Pfad:|gebaut:|Worker:|Zugewiesen:|weiter:|[KE]\d+[^\p{L}\p{N}\n]*·))/gmu,
+        '| ',
+    );
+}
+
+/** Alles, was eine Ausgabe als Zeilenumbruch zeigen kann, wird einer. */
+function umbrueche(text: string): string {
+    return text.replace(/\r\n?|[\v\f\u0085\u2028\u2029]/g, '\n');
 }
 
 function istObjekt(wert: unknown): wert is Record<string, unknown> {

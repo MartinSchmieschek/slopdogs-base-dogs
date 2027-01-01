@@ -1,5 +1,28 @@
 # @martinschmieschek/slopdogs-dogs-projekt
 
+## 0.5.0
+
+### Minor Changes
+
+- The whole project system now lives in this package: rules, roles, transitions, views, listeners, workers and storage. The server only lends a plugin storage with transactions (`host.transaktionsSpeicher()`), facts about kennels and runs as their owner (`host.kennels`, only for packages its config names under `pluginRechte`). Without them there are no projects and the routes answer 404. Needs a server with these host functions (0.18.0).
+- Projects from the server's earlier tables move into the plugin's storage at the first start, each exactly once; the old tables are only read. A project deleted afterwards does not come back, and a failed one is tried again at the next start.
+- Worker pool: workers belong to the account, not to a project. Connect a program once, then choose per project who works there, with the same key. Projects take turns, tasks at the same time count over all projects. New routes `/pool` (list, add, change, new key, remove); `/:pid/worker/:wid` now adds to (`PUT`) and takes out of (`DELETE`) a project. A worker in several projects names the `project` of the work when handing in, extending or returning it, so a result never lands in another project.
+- Page `/api/projekt/verwaltung`: projects, workers, connected kennels, rights and deleting in one place, in the browser.
+
+## 0.4.0
+
+### Minor Changes
+
+- Workers: any MCP program with any model can fetch work from a project and hand in results. The endpoint `/api/projekt/worker` is a small MCP server of its own (streamable HTTP, one JSON answer per POST) with `fetch_work`, `deliver_work`, `extend_work`, `return_work` and `read_project`. Only the worker's key counts there (`Authorization: Bearer sdworker_…`), never a session or a user token; at most 120 calls a minute per key. Everything a worker reads is English; texts from the project stand between two random marks.
+- Routes for the project owner (browser session only): `/:pid/worker` list and add, `/:pid/worker/:wid` change and remove, `/:pid/worker/:wid/schluessel` new key. The answer that makes a key carries ready lines for Claude Code, OpenCode and other programs.
+- Models and levels: the list of workers comes with model names to pick from (`modelle`), planners say which level and abilities a task needs, reviews and builds go to workers that fit, and a new role `research` answers a planner's questions. Answers from research are never shown as a person's. A worker can hold several pieces (`task` on `extend_work` and `return_work`), and `fetch_work` can wait up to 45 seconds.
+- `ProjektDog`: a task with a level or needs shows them on a line of its own (`Worker: ab stark, web`), events of a worker show it in brackets (`[Worker Claude Opus]`, the model only for editors), and `freigeben` and `pruefen` take `stufe`.
+- Assign and compare: `freigeben` takes `worker` (names). One name: only that worker builds the task. Two to six: each builds its own variant from the same text without seeing the others; `abnehmen` of one variant finishes the task and discards the rest, `zuruecksetzen` on the task stops the comparison. New views `vergleich {knoten}` (variants side by side: worker, model, time, result, reviews) and `worker` (who can be named). Every line of a report in `vergleich` starts with `| `, so none can pose as a review; `detail` names the assigned worker.
+- Weaker models: a made-up task number on the first `fetch_work` brings new work instead of an error, numbers and lists may come as text, arguments wrapped once more in `arguments` are unwrapped, and a missing list of questions is explained. Reviewers are told to go through every example themselves. Lines for OpenCode with a free model.
+- What a worker reads quotes every project text with `> `; older rounds and questions beyond a fixed size are left out, with a note.
+- `ProjektDog`: titles and summaries always stay on one line, and lines of a long text that look like the view's own lines start with `| `, so no text can pass for another node.
+- Needs `host.projekte.worker` (server 0.18.0); on an older server these routes answer 404.
+
 ## 0.3.0
 
 ### Minor Changes
