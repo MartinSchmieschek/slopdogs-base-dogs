@@ -17,6 +17,10 @@ export interface HuePlaygroundLightEntry {
     on: boolean;
     /** Brightness (1-254 on the Hue scale), or null when the lantern be extinguished — swallowed by the void. */
     bri: number | null;
+    /** The Hue room this lantern hangs in; empty when the Bridge has put it in none. */
+    room: string;
+    /** False when the Bridge cannot reach the lantern, usually because its wall switch is off; `on` and `bri` are then only the last known state. */
+    reachable: boolean;
     /** The eldritch unique hardware identifier, whispered from brooding gulfs by the Bridge itself. */
     uniqueid?: string;
 }
