@@ -301,6 +301,11 @@ input[type='range'] {
     background: #252a36;
     min-width: 0;
 }
+.zeile .seg button {
+    flex: 1 1 auto;
+    padding: 0 4px;
+    font-size: 15px;
+}
 .chips,
 .farben {
     display: flex;
