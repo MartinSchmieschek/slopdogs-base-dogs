@@ -322,6 +322,8 @@ export interface ProjektPluginAntwort {
     readonly status: number;
     readonly json: unknown;
     readonly kopf?: Readonly<Record<string, string>>;
+    /** core 0.3.9: statt JSON eine Seite; Typ und CSP setzt der Server. */
+    readonly seite?: { readonly art: 'html' | 'javascript' | 'css'; readonly inhalt: string };
 }
 
 /** Wie `PluginRoute`. */

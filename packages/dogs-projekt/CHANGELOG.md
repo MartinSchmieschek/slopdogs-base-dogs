@@ -1,5 +1,14 @@
 # @martinschmieschek/slopdogs-dogs-projekt
 
+## 0.5.0
+
+### Minor Changes
+
+- The whole project system now lives in this package: rules, roles, transitions, views, listeners, workers and storage. The server only lends a plugin storage with transactions (`host.transaktionsSpeicher()`), facts about kennels and runs as their owner (`host.kennels`, only for packages its config names under `pluginRechte`). Without them there are no projects and the routes answer 404. Needs a server with these host functions (0.18.0).
+- Projects from the server's earlier tables move into the plugin's storage at the first start, each exactly once; the old tables are only read. A project deleted afterwards does not come back, and a failed one is tried again at the next start.
+- Worker pool: workers belong to the account, not to a project. Connect a program once, then choose per project who works there, with the same key. Projects take turns, tasks at the same time count over all projects. New routes `/pool` (list, add, change, new key, remove); `/:pid/worker/:wid` now adds to (`PUT`) and takes out of (`DELETE`) a project. Worker tools take `project`, needed only when a task number exists in several of the worker's projects.
+- Page `/api/projekt/verwaltung`: projects, workers, connected kennels, rights and deleting in one place, in the browser.
+
 ## 0.4.0
 
 ### Minor Changes

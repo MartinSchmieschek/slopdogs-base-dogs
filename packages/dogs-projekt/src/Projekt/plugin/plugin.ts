@@ -8,6 +8,7 @@
  *
  *   - routen: unter /api/projekt (Liste, Anlegen, Sicht, Einstellen, Binden, Neu binden, Loesen, Loeschen) — alle
  *     `anmeldung: 'pflicht'` und nur Browser-Sitzung; gerechnet wird im Kern (`../kern/ProjektDienst`). Dazu die
+ *     Die Seite dazu: `/api/projekt/verwaltung` (`verwaltungSeite.ts`).
  *     Worker: der Besitzer traegt sie ein, sie holen und liefern ueber ihren eigenen MCP-Zugang `/api/projekt/worker`
  *     (`workerMcp.ts`, Schluessel des Workers statt Anmeldung)
  *   - systemKennel: `projekt-beispiel` (Lead `ProjektBeispiel`), eine feste Beispielseite; fehlt der Dog in der Config, legt
@@ -29,6 +30,7 @@ import {
 } from '../typen';
 import { ProjektRouten } from './routen';
 import { projektWerkzeuge } from './werkzeuge';
+import { verwaltungSeiten } from './verwaltungSeite';
 import { ProjektWorkerMcp } from './workerMcp';
 
 /** Name des Plugins: `/api/projekt`, `funktionen.projekt` in `/api/health`. */
@@ -69,7 +71,7 @@ export function erzeugeProjektPlugin(host: ProjektPluginHost): ProjektPluginInst
 export function projektPluginTeile(umfeld: ProjektPluginUmfeld): ProjektPluginInstanz {
     return {
         // Der Worker-Zugang zuerst: `/worker` darf nie als `/:pid` gelten.
-        routen: [...new ProjektWorkerMcp(umfeld).routen(), ...new ProjektRouten(umfeld).liste()],
+        routen: [...new ProjektWorkerMcp(umfeld).routen(), ...verwaltungSeiten(), ...new ProjektRouten(umfeld).liste()],
         werkzeuge: projektWerkzeuge(umfeld),
         systemKennel: PROJEKT_BEISPIEL_KENNEL,
     };

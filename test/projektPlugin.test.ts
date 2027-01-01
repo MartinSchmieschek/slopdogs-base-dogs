@@ -4,6 +4,7 @@
  */
 
 import { test } from 'node:test';
+import { Script } from 'node:vm';
 import assert from 'node:assert/strict';
 import {
     PROJEKT_PLUGIN,
@@ -59,7 +60,7 @@ function aufbau(antwort: () => ProjektVerwaltungsErgebnis<unknown> = () => ({ ok
     const v = verwaltung(antwort);
     const host: ProjektPluginUmfeld = { log: () => {}, projekte: v.projekte };
     // Der Worker-Zugang hat keine Anmeldung und eigene Tests (projektWorker.test.ts).
-    const routen = projektPluginTeile(host).routen!.filter((r) => r.pfad !== '/worker');
+    const routen = projektPluginTeile(host).routen!.filter((r) => r.pfad !== '/worker' && !r.pfad.startsWith('/verwaltung'));
     return { ...v, host, routen };
 }
 
@@ -116,7 +117,7 @@ test('Plugin: Name, Version, am Dog, genau die Routen aus der Spezifikation, all
 });
 
 test('Plugin: ohne host.projekte jede Route 404 nicht_verfuegbar', async () => {
-    const routen = erzeugeProjektPlugin({ log: () => {} }).routen!.filter((r) => r.pfad !== '/worker');
+    const routen = erzeugeProjektPlugin({ log: () => {} }).routen!.filter((r) => r.pfad !== '/worker' && !r.pfad.startsWith('/verwaltung'));
     for (const r of routen) {
         const a = await r.behandle(anfrage({ params: { pid: 'x', kennel: 'k' }, body: { titel: 't', kennel: 'k', art: 'voll' } }));
         assert.equal(a.status, 404, r.pfad);
@@ -210,4 +211,25 @@ test('Plugin: arten null bleibt null, ohne arten fehlt das Feld', async () => {
     await binden.behandle(anfrage({ params: { pid: 'p' }, body: { kennel: 'k', art: 'voll' } }));
     assert.deepEqual(aufrufe[0].args[2], { kennel: 'k', art: 'lauscher', arten: null });
     assert.deepEqual(aufrufe[1].args[2], { kennel: 'k', art: 'voll' });
+});
+
+test('Verwaltungsseite: drei feste Routen vor `/:pid`, nichts inline (CSP), das Skript ist gueltig und baut nie HTML aus Text', async () => {
+    const routen = erzeugeProjektPlugin({ log: () => {} }).routen!;
+    const seiten = routen.filter((r) => r.pfad.startsWith('/verwaltung'));
+    assert.deepEqual(
+        seiten.map((r) => r.pfad),
+        ['/verwaltung', '/verwaltung/stil.css', '/verwaltung/seite.js'],
+    );
+    assert.ok(routen.indexOf(seiten[0]) < routen.findIndex((r) => r.methode === 'GET' && r.pfad === '/:pid'));
+    const [html, css, js] = await Promise.all(seiten.map(async (r) => (await r.behandle({} as never)).seite!));
+    assert.deepEqual([html.art, css.art, js.art], ['html', 'css', 'javascript']);
+    assert.doesNotMatch(html.inhalt, /<style|style=|<script>|\son\w+=/);
+    for (const m of html.inhalt.matchAll(/(?:src|href)="(\/api\/projekt[^"]+)"/g))
+        assert.ok(
+            seiten.some((r) => `/api/projekt${r.pfad}` === m[1]),
+            m[1],
+        );
+    assert.doesNotThrow(() => new Script(js.inhalt));
+    assert.doesNotMatch(js.inhalt, /innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(/);
+    for (const s of [html, css, js]) assert.ok(s.inhalt.length < 64_000);
 });

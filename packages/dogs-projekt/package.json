@@ -1,7 +1,7 @@
 {
   "name": "@martinschmieschek/slopdogs-dogs-projekt",
   "version": "0.5.0",
-  "description": "Projekt-Dog: Kennel-Laeufe lesen und schreiben ein Projekt (Knoten, Ereignisse) ueber die Bindung des Kennels; Plugin `projekt` fuer Anlegen, Einstellen, Binden und Loeschen (nur Browser-Sitzung), Werkzeuge fuer die KI des Nutzers",
+  "description": "Projekt-Dog: Kennel-Laeufe lesen und schreiben ein Projekt (Knoten, Ereignisse) ueber die Bindung des Kennels; Plugin `projekt` fuer Anlegen, Einstellen, Binden und Loeschen, Worker-Pool, Verwaltungsseite und Werkzeuge fuer die KI des Nutzers",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "exports": {
