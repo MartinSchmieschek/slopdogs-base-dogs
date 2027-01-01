@@ -332,6 +332,24 @@ test('alles aus: ein abgelehnter Befehl wird wiederholt, aber nicht endlos', asy
     assert.equal(fehler, 9, 'drei Lampen, je drei Versuche');
 });
 
+test('alles aus, waehrend ein Befehl noch unterwegs ist: gilt nicht als von Hand ausgeschaltet', async () => {
+    const a = aufbau();
+    await a.laufe(500);
+    await a.richte([ebene('atmen', ['a', 'b'], { tempo: 1 })]);
+    await a.laufe(4_000);
+    const setze = a.bridge.setze.bind(a.bridge);
+    let unterwegs = false;
+    a.bridge.setze = async (id, z) => {
+        await setze(id, z);
+        if (unterwegs || z.on === false) return;
+        unterwegs = true;
+        await a.takt.allesAus();
+    };
+    await a.laufe(10_000);
+    assert.ok(unterwegs);
+    for (const id of ['1', '2', '3']) assert.deepEqual([a.bridge.lichter.get(id)!.on, (await a.lampe(id)).hand], [false, false]);
+});
+
 test('Steckdose: nur sie laesst sich einzeln schalten, ohne Strom gar nicht', async () => {
     const a = aufbau();
     await a.laufe(500);

@@ -338,6 +338,8 @@ export class HueTakt {
         const bri = Math.max(1, Math.round(wert * 254));
         const zustand: HueZustand = aus ? { on: false, transitiontime } : { ...(leuchtetSchon ? {} : { on: true }), bri, transitiontime };
         if (!(await this.setze(l, zustand, jetzt))) return;
+        // Waehrend der Befehl unterwegs war, hielt jemand die Ebenen an: dann hat die Lampe kein Ziel mehr.
+        if (!this.wohnung.an) return;
         const zeit = this.zeit(jetzt);
         l.von = HueTakt.ist(l, zeit);
         l.ziel = wert;
