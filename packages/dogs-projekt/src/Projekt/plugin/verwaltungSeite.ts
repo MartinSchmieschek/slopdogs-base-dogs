@@ -175,14 +175,14 @@ const SKRIPT = `'use strict';
     });
   }
   /** One action: the button rests until the answer is there. */
-  function tu(knopf, versprechen, ok, danach) {
+  function tu(knopf, versprechen, ok, danach, sonst) {
     knopf.disabled = true;
     meldung.hidden = true;
     return versprechen().then(function (d) {
       knopf.disabled = false;
       if (ok) zeige(ok);
       return danach ? danach(d) : start();
-    }).catch(function (e) { knopf.disabled = false; zeige(e.message, true); });
+    }).catch(function (e) { knopf.disabled = false; zeige(e.message, true); if (sonst) sonst(); });
   }
   function knopf(text, klasse, tun) {
     var k = h('button', { type: 'button', class: klasse }, text);
@@ -358,8 +358,7 @@ const SKRIPT = `'use strict';
         var x = haken(!!drin[w.wid], h('b', {}, w.name), rollen(w) + ' · ' + profil(w) + (drin[w.wid] ? ' · ' + zustand(w, p.pid) : ''), {
           onchange: function () {
             var an = x.feld.checked;
-            tu(x.feld, function () { return ruf(an ? 'PUT' : 'DELETE', '/' + teil(p.pid) + '/worker/' + teil(w.wid), an ? {} : undefined); }, an ? w.name + ' works here now.' : w.name + ' no longer works here.')
-              .then(start);
+            tu(x.feld, function () { return ruf(an ? 'PUT' : 'DELETE', '/' + teil(p.pid) + '/worker/' + teil(w.wid), an ? {} : undefined); }, an ? w.name + ' works here now.' : w.name + ' no longer works here.', null, function () { x.feld.checked = !an; });
           }
         });
         return h('div', { class: 'karte' }, x.zeile);
