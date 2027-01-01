@@ -10,12 +10,12 @@
  * Antwort, die ihn erzeugt, mit fertigen Zeilen zum Verbinden. Dieselbe Verwaltung fuer KIs, ohne Einstellungen und Loeschen: `werkzeuge.ts`.
  */
 
+import type { ProjektPluginUmfeld } from './plugin';
 import type {
     IPluginProjekte,
     IPluginProjektWorker,
     ProjektPluginAnfrage,
     ProjektPluginAntwort,
-    ProjektPluginHost,
     ProjektPluginRoute,
     ProjektVerwaltungsErgebnis,
     ProjektWorkerErgebnis,
@@ -31,7 +31,7 @@ const STATUS_JE_FEHLER: Readonly<Record<string, number>> = {
 };
 
 export class ProjektRouten {
-    constructor(private readonly host: ProjektPluginHost) {}
+    constructor(private readonly host: ProjektPluginUmfeld) {}
 
     liste(): ProjektPluginRoute[] {
         const route = (

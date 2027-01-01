@@ -13,15 +13,9 @@
  *   - Drossel: je Adresse vor dem Nachschlagen (weit, hinter einem Proxy teilen sich viele eine), je Schluessel danach.
  */
 
+import type { ProjektPluginUmfeld } from './plugin';
 import { createHash } from 'node:crypto';
-import type {
-    IPluginProjektWorker,
-    ProjektPluginAnfrage,
-    ProjektPluginAntwort,
-    ProjektPluginHost,
-    ProjektPluginRoute,
-    ProjektWorkerErgebnis,
-} from '../typen';
+import type { IPluginProjektWorker, ProjektPluginAnfrage, ProjektPluginAntwort, ProjektPluginRoute, ProjektWorkerErgebnis } from '../typen';
 import { Drossel } from './drossel';
 import { WORKER_BEFUND_MAX, WORKER_BRAUCHT, WORKER_ERGEBNISSE, WORKER_STUFEN, alsProjekttext, auftragAlsText } from './workerText';
 
@@ -305,7 +299,7 @@ export class ProjektWorkerMcp {
     private readonly jeAdresse: Drossel;
     private readonly jeSchluessel: Drossel;
 
-    constructor(private readonly host: ProjektPluginHost) {
+    constructor(private readonly host: ProjektPluginUmfeld) {
         const jetzt = (): number => host.now?.() ?? Date.now();
         this.jeAdresse = new Drossel(JE_ADRESSE, jetzt);
         this.jeSchluessel = new Drossel(JE_SCHLUESSEL, jetzt);

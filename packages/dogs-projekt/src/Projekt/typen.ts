@@ -11,6 +11,7 @@
  * `{ ok: true, projekt, daten }`, und `daten` hat GENAU eine dieser Formen. Das Paket baut daraus den Text
  * (`ProjektText`), der Server baut die Daten. Eine unbekannte Form wird nie geraten, sondern als `ungueltig` gemeldet.
  */
+import type { IPluginKennels, IPluginTransaktionsSpeicher, IProjektLaufAnbieter, ProjektAltbestand, ProjektLaufUmgebung } from './host';
 
 // ---------------------------------------------------------------------------------------------------------------
 //  Teil 1: Spiegel der core-Typen
@@ -265,13 +266,16 @@ export interface ProjektDogPlugin {
     erzeuge(host: ProjektPluginHost): ProjektPluginInstanz;
 }
 
-/** Wie `IPluginHost`, soweit das Plugin ihn braucht (`projekte` gibt es ab core 0.3.10). */
+/** Wie `IPluginHost`, soweit das Plugin ihn braucht; `transaktionsSpeicher` und `kennels` ab Server 0.18.0. */
 export interface ProjektPluginHost {
     log(stufe: 'info' | 'warn', text: string): void;
     /** Basis nach aussen, z. B. `https://slopdogs.onrender.com`. */
     basis?(): string;
     now?(): number;
-    readonly projekte?: IPluginProjekte;
+    transaktionsSpeicher?(): IPluginTransaktionsSpeicher;
+    /** Nur, wenn die Config des Servers diesem Paket das Recht `kennels` gibt. */
+    readonly kennels?: IPluginKennels;
+    readonly altbestand?: ProjektAltbestand;
 }
 
 /** Wie `PluginAnfrage`. */
@@ -332,6 +336,11 @@ export interface ProjektPluginInstanz {
     readonly werkzeuge?: readonly ProjektPluginWerkzeug[];
     readonly routen?: readonly ProjektPluginRoute[];
     readonly systemKennel?: ProjektPluginSystemKennel;
+    /** Das Projekt eines Laufs; der Server ruft es nur fuer Dog-Klassen aus diesem Paket. */
+    projektLauf?(umgebung: ProjektLaufUmgebung): IProjektLaufAnbieter;
+    start?(): Promise<void>;
+    /** Der Server faehrt herunter. */
+    schliesse?(): Promise<void>;
 }
 
 // ---------------------------------------------------------------------------------------------------------------

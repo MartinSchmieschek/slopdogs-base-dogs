@@ -9,9 +9,9 @@
  * Projekt mit anderen teilt; das bleibt im Konto-Reiter. Antworten tragen keine Nutzer-IDs (`gebundenVon` entfaellt).
  */
 
+import type { ProjektPluginUmfeld } from './plugin';
 import type {
     IPluginProjekte,
-    ProjektPluginHost,
     ProjektPluginWerkzeug,
     ProjektPluginWerkzeugErgebnis,
     ProjektSicht,
@@ -31,7 +31,7 @@ const KENNEL = { type: 'string', description: 'kennel id' };
 type Args = Readonly<Record<string, unknown>>;
 type Tun = (projekte: IPluginProjekte, nutzerId: string, args: Args) => Promise<ProjektPluginWerkzeugErgebnis>;
 
-export function projektWerkzeuge(host: ProjektPluginHost): ProjektPluginWerkzeug[] {
+export function projektWerkzeuge(host: ProjektPluginUmfeld): ProjektPluginWerkzeug[] {
     const werkzeug = (
         name: string,
         description: string,

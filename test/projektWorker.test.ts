@@ -9,7 +9,6 @@ import path from 'node:path';
 import {
     WORKER_BEFUND_MAX,
     auftragAlsText,
-    erzeugeProjektPlugin,
     type IPluginProjekte,
     type IPluginProjektWorker,
     type ProjektPluginAnfrage,
@@ -17,6 +16,7 @@ import {
     type ProjektPluginRoute,
     type ProjektWorkerAuftrag,
 } from '@martinschmieschek/slopdogs-dogs-projekt';
+import { projektPluginTeile } from '../packages/dogs-projekt/dist/Projekt/plugin/plugin';
 
 // Nicht oeffentlich im Paket, darum ueber die Datei.
 const HAUPTDATEI = require.resolve('@martinschmieschek/slopdogs-dogs-projekt');
@@ -70,7 +70,7 @@ function aufbau() {
                 return { ok: true, daten: methode in daten ? daten[methode] : {} };
             },
     });
-    const routen = erzeugeProjektPlugin({
+    const routen = projektPluginTeile({
         log: () => {},
         basis: () => 'https://dogs.example/',
         now: () => uhr,
@@ -250,7 +250,7 @@ test('Worker-Verwaltung: Besitzer-Aufrufe gehen durch, der Schluessel kommt mit 
 });
 
 test('Worker: ein aelterer Server ohne worker antwortet 404, nichts stuerzt ab', async () => {
-    const routen = erzeugeProjektPlugin({ log: () => {}, projekte: {} as IPluginProjekte }).routen!;
+    const routen = projektPluginTeile({ log: () => {}, projekte: {} as IPluginProjekte }).routen!;
     assert.equal((await route(routen, 'POST', '/worker').behandle(anfrage({ auth: `Bearer ${SCHLUESSEL}` }))).status, 404);
     assert.equal((await route(routen, 'GET', '/:pid/worker').behandle(anfrage({ nutzerId: 'a', params: { pid: 'x' } }))).status, 404);
 });

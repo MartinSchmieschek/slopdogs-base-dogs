@@ -7,17 +7,21 @@
  * geladenen Config steht.
  *
  *   - routen: unter /api/projekt (Liste, Anlegen, Sicht, Einstellen, Binden, Neu binden, Loesen, Loeschen) — alle
- *     `anmeldung: 'pflicht'` und nur Browser-Sitzung; sie rufen nur `host.projekte`, den Rest rechnet der Server. Dazu die
+ *     `anmeldung: 'pflicht'` und nur Browser-Sitzung; gerechnet wird im Kern (`../kern/ProjektDienst`). Dazu die
  *     Worker: der Besitzer traegt sie ein, sie holen und liefern ueber ihren eigenen MCP-Zugang `/api/projekt/worker`
  *     (`workerMcp.ts`, Schluessel des Workers statt Anmeldung)
  *   - systemKennel: `projekt-beispiel` (Lead `ProjektBeispiel`), eine feste Beispielseite; fehlt der Dog in der Config, legt
  *     der Server ihn nicht an
  *   - werkzeuge (MCP, Actions): projekt_liste, projekt_anlegen, projekt_umbenennen, projekt_binden, projekt_loesen
- * Kein Speicher, keine Ablage.
+ *   - projektLauf: das Projekt eines Kennel-Laufs (`kontext.projekt()` im ProjektDog)
+ * Alle Daten liegen im eigenen Speicher des Plugins (`../ablage`). Vom Server kommen nur Speicher, Kennel-Rechte und Laeufe
+ * (`../host`).
  */
 
+import { ProjektKern } from '../kern/ProjektKern';
 import {
     PROJEKT_PLUGIN_VERSION,
+    type IPluginProjekte,
     type ProjektDogPlugin,
     type ProjektPluginHost,
     type ProjektPluginInstanz,
@@ -39,12 +43,34 @@ export const PROJEKT_BEISPIEL_KENNEL: ProjektPluginSystemKennel = Object.freeze(
     dogIds: Object.freeze(['base:ProjektBeispiel']),
 });
 
+/** Was Routen, Werkzeuge und Worker-Zugang brauchen: den Host und die Verwaltung; ohne sie antworten sie `nicht_verfuegbar`. */
+export type ProjektPluginUmfeld = Pick<ProjektPluginHost, 'log' | 'basis' | 'now'> & { readonly projekte?: IPluginProjekte };
+
 /** Baut die Instanz. */
 export function erzeugeProjektPlugin(host: ProjektPluginHost): ProjektPluginInstanz {
+    const kern = ProjektKern.ausHost(host);
+    if (!kern) host.log('warn', '[projekte] Projekt-Dog aus: der Server gibt dem Plugin keinen Speicher oder keine Kennel-Auskunft');
+    const teile = projektPluginTeile({
+        log: (stufe, text) => host.log(stufe, text),
+        basis: () => host.basis?.() ?? '',
+        now: () => host.now?.() ?? Date.now(),
+        ...(kern ? { projekte: kern.dienst } : {}),
+    });
+    if (!kern) return teile;
+    return {
+        ...teile,
+        projektLauf: (umgebung) => kern.dienst.laufAnbieter(umgebung),
+        start: () => kern.start(),
+        schliesse: () => kern.schliesse(),
+    };
+}
+
+/** Routen, Werkzeuge und System-Kennel ueber einer Verwaltung. */
+export function projektPluginTeile(umfeld: ProjektPluginUmfeld): ProjektPluginInstanz {
     return {
         // Der Worker-Zugang zuerst: `/worker` darf nie als `/:pid` gelten.
-        routen: [...new ProjektWorkerMcp(host).routen(), ...new ProjektRouten(host).liste()],
-        werkzeuge: projektWerkzeuge(host),
+        routen: [...new ProjektWorkerMcp(umfeld).routen(), ...new ProjektRouten(umfeld).liste()],
+        werkzeuge: projektWerkzeuge(umfeld),
         systemKennel: PROJEKT_BEISPIEL_KENNEL,
     };
 }

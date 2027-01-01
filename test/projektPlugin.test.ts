@@ -11,11 +11,11 @@ import {
     erzeugeProjektPlugin,
     type IPluginProjekte,
     type ProjektPluginAnfrage,
-    type ProjektPluginHost,
     type ProjektPluginRoute,
     type ProjektSicht,
     type ProjektVerwaltungsErgebnis,
 } from '@martinschmieschek/slopdogs-dogs-projekt';
+import { projektPluginTeile, type ProjektPluginUmfeld } from '../packages/dogs-projekt/dist/Projekt/plugin/plugin';
 
 const SICHT: ProjektSicht = {
     pid: 'abc123def456',
@@ -57,9 +57,9 @@ function verwaltung(antwort: () => ProjektVerwaltungsErgebnis<unknown>): { proje
 
 function aufbau(antwort: () => ProjektVerwaltungsErgebnis<unknown> = () => ({ ok: true, daten: SICHT })) {
     const v = verwaltung(antwort);
-    const host: ProjektPluginHost = { log: () => {}, projekte: v.projekte };
+    const host: ProjektPluginUmfeld = { log: () => {}, projekte: v.projekte };
     // Der Worker-Zugang hat keine Anmeldung und eigene Tests (projektWorker.test.ts).
-    const routen = PROJEKT_PLUGIN.erzeuge(host).routen!.filter((r) => r.pfad !== '/worker');
+    const routen = projektPluginTeile(host).routen!.filter((r) => r.pfad !== '/worker');
     return { ...v, host, routen };
 }
 
