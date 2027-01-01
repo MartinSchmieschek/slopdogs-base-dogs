@@ -7,6 +7,9 @@
  * ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
  */
 
+/** What a lantern can do: any color, white from warm to cold, white only dimmable, or just on and off (a smart plug). */
+export type HueLightKind = 'color' | 'ambiance' | 'white' | 'plug';
+
 /** A single lantern entry — its light holds back the abyss, however briefly. */
 export interface HuePlaygroundLightEntry {
     /** The lantern's unique identifier, plundered from the Bridge's roiling manifest of the deep. */
@@ -17,6 +20,16 @@ export interface HuePlaygroundLightEntry {
     on: boolean;
     /** Brightness (1-254 on the Hue scale), or null when the lantern be extinguished — swallowed by the void. */
     bri: number | null;
+    /** The Hue room this lantern hangs in; empty when the Bridge has put it in none. */
+    room: string;
+    /** False when the Bridge cannot reach the lantern, usually because its wall switch is off; `on` and `bri` are then only the last known state. */
+    reachable: boolean;
+    /** What this lantern can do. */
+    kind: HueLightKind;
+    /** Its color as CIE xy, when it currently shows one. */
+    xy?: [number, number];
+    /** Its white in mired (153 cold .. 500 warm), when it currently shows one. */
+    ct?: number;
     /** The eldritch unique hardware identifier, whispered from brooding gulfs by the Bridge itself. */
     uniqueid?: string;
 }

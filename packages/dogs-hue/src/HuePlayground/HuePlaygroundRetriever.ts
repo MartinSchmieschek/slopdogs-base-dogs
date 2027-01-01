@@ -11,6 +11,7 @@ import { Dog, IHuntingDog, IHuntingSeason } from '@martinschmieschek/slopdogs-co
 import { HueBridgeQueryPact, type HueBridgeQueryInput } from './pacts';
 import { fetchHueBridgeSnapshot } from './hueSnapshot';
 import { HuePlaygroundDirector } from './HuePlaygroundDirector';
+import { HUE_PLUGIN } from '../HueLicht/plugin';
 
 /**
  * Arr, the Retriever — this experimental Hue-Dog dredges snapshot data and
@@ -19,6 +20,9 @@ import { HuePlaygroundDirector } from './HuePlaygroundDirector';
  * may wield fer write-commands against the void.
  */
 export class HuePlaygroundRetriever extends Dog<HuePlaygroundDirector> {
+    /** The ship's own clockwork and light page (`/api/hue`), see HueLicht/plugin.ts. */
+    static readonly plugin = HUE_PLUGIN;
+
     /** @returns The true name of this vessel, echoing through endless faces countless forms. */
     get name(): string {
         return HuePlaygroundRetriever.name;

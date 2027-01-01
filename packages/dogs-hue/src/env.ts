@@ -12,7 +12,7 @@ export const envVars: readonly DogEnvVar[] = [
         since: 'vor P1',
         purpose: 'Philips-Hue-Bridge (Host/IP)',
         defaultValue: '—',
-        consequence: 'HueBridgeEnvRetriever steht nicht auf',
+        consequence: 'HueBridgeEnvRetriever steht nicht auf, keine Licht-Seite /api/hue',
     },
     {
         name: 'HUE_BRIDGE_USER',
@@ -20,7 +20,7 @@ export const envVars: readonly DogEnvVar[] = [
         since: 'vor P1',
         purpose: 'Hue-API-User der Bridge',
         defaultValue: '—',
-        consequence: 'HueBridgeEnvRetriever steht nicht auf',
+        consequence: 'HueBridgeEnvRetriever steht nicht auf, keine Licht-Seite /api/hue',
     },
     {
         name: 'HUE_INTER_COMMAND_DELAY_MS',

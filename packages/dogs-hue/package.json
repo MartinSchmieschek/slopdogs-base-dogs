@@ -1,6 +1,6 @@
 {
   "name": "@martinschmieschek/slopdogs-dogs-hue",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Philips Hue Playground Base-Dogs",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
