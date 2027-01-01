@@ -82,7 +82,11 @@ export interface ProjektStueckZeile {
     readonly ver: number;
     readonly seit: number;
     readonly bis: number;
+    /** Beim Holen war der Worker in mehreren Projekten: dann zaehlt das Stueck nur mit genanntem Projekt. */
+    readonly mehrere?: boolean;
 }
+
+export type ProjektZuordnung = 'zugeordnet' | 'vorhanden' | 'zu_viele' | 'zu_viele_projekte' | 'nicht_gefunden';
 
 /** Schreiben an den Stuecken in der Transaktion von `aendere`. */
 export interface ProjektStueckAenderung {
@@ -459,13 +463,13 @@ export interface IProjektStore {
     ): Promise<ProjektPoolWorker | null>;
     /** Loeschen: ab dann schreibt er nirgends mehr. Liefert ihn, wie er war; aus den Projekten nimmt ihn `workerHerausnehmen`. */
     workerEntfernen(besitzerId: string, wid: string): Promise<ProjektPoolWorker | null>;
-    /** In ein Projekt seines Besitzers aufnehmen, gezaehlt unter der Kopfsperre; Ereignis (knotenNr 0) in derselben Transaktion. */
+    /** In ein Projekt seines Besitzers aufnehmen, beide Grenzen (Worker im Projekt, Projekte des Workers) unter den Sperren gezaehlt; Ereignis (knotenNr 0) in derselben Transaktion. */
     workerZuordnen(
         pid: string,
         wid: string,
-        hoechstens: number,
+        hoechstens: { readonly worker: number; readonly projekte: number },
         ereignis: Omit<ProjektEreignisNeu, 'knotenNr'>,
-    ): Promise<'zugeordnet' | 'vorhanden' | 'zu_viele' | 'nicht_gefunden'>;
+    ): Promise<ProjektZuordnung>;
     /** Aus einem Projekt nehmen; seine Stuecke gibt danach der Dienst frei. false = er war nicht darin. */
     workerHerausnehmen(pid: string, wid: string, ereignis: Omit<ProjektEreignisNeu, 'knotenNr'>): Promise<boolean>;
     workerGesehen(wid: string, jetzt: number): Promise<void>;

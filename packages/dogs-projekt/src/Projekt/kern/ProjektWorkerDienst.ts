@@ -72,6 +72,8 @@ const STEUERZEICHEN = /[\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]+/gu;
 const WARTENDE_JE_PROJEKT = 40;
 /** Und im ganzen Prozess; so viele sehen nach einem Wecken zugleich nach (die Datenbank gehoert auch den anderen Projekten). */
 const WARTENDE_GESAMT = 200;
+/** So viele davon je Konto, damit eines nicht alle Plaetze belegt. */
+const WARTENDE_JE_KONTO = 40;
 const NACHSEHEN_ZUGLEICH = 4;
 /** Aenderungen kurz hintereinander wecken nur einmal. */
 const WECKEN_NACH_MS = 250;
@@ -191,9 +193,11 @@ export class ProjektWorkerDienst {
     /** Wartende Abrufe je Projekt: jede Aenderung weckt sie. */
     private readonly wartende = new Map<string, Set<() => void>>();
     /** Dieselben, jeder einmal: wer wartet. */
-    private readonly wartet = new Map<() => void, string>();
+    private readonly wartet = new Map<() => void, ProjektPoolWorker>();
     /** Aus welchem Projekt ein Worker zuletzt etwas bekam: das naechste Mal kommt erst das naechste dran. */
     private readonly zuletzt = new Map<string, string>();
+    /** wid → sein letzter laufender Abruf. */
+    private readonly abrufe = new Map<string, Promise<unknown>>();
     private readonly weckt = new Set<string>();
     private nachsehende = 0;
     private readonly schlange: (() => void)[] = [];
@@ -279,6 +283,17 @@ export class ProjektWorkerDienst {
     }
 
     /** Nach dem Warten sehen hoechstens NACHSEHEN_ZUGLEICH auf einmal nach, der Rest der Reihe nach. */
+    /** Abrufe eines Workers nacheinander: `gleichzeitig` zaehlt ueber alle Projekte, die Kopfsperre gilt nur fuer eins. */
+    private async jeWorker<T>(wid: string, tue: () => Promise<T>): Promise<T> {
+        const lauf = (this.abrufe.get(wid) ?? Promise.resolve()).then(tue, tue);
+        this.abrufe.set(wid, lauf);
+        try {
+            return await lauf;
+        } finally {
+            if (this.abrufe.get(wid) === lauf) this.abrufe.delete(wid);
+        }
+    }
+
     private async derReiheNach<T>(tue: () => Promise<T>): Promise<T> {
         if (this.nachsehende >= NACHSEHEN_ZUGLEICH) await new Promise<void>((los) => this.schlange.push(los));
         else this.nachsehende++;
@@ -356,12 +371,11 @@ export class ProjektWorkerDienst {
         const worker = (await this.store.poolVon(nutzerId)).find((w) => w.wid === wid);
         if (!worker || !(await this.eigenes(nutzerId, pid))) return nichtGefunden();
         if (!worker.projekte.includes(pid)) {
-            if (worker.projekte.length >= MAX_PROJEKTE_JE_WORKER)
-                return nein('zu_viele', `A worker can be in at most ${MAX_PROJEKTE_JE_WORKER} projects.`);
             const neu = ereignis(nutzerId, `Worker added: ${worker.name} (${worker.modell})`);
-            const r = await this.store.workerZuordnen(pid, wid, MAX_WORKER_JE_PROJEKT, neu);
+            const r = await this.store.workerZuordnen(pid, wid, { worker: MAX_WORKER_JE_PROJEKT, projekte: MAX_PROJEKTE_JE_WORKER }, neu);
             if (r === 'nicht_gefunden') return nichtGefunden();
             if (r === 'zu_viele') return projektVoll();
+            if (r === 'zu_viele_projekte') return nein('zu_viele', `A worker can be in at most ${MAX_PROJEKTE_JE_WORKER} projects.`);
             this.melde(pid);
         }
         return { ok: true, daten: { zugeordnet: true } };
@@ -431,7 +445,9 @@ export class ProjektWorkerDienst {
             const wecker = this.stelleAn(wer);
             try {
                 const hole = (): Promise<WorkerErgebnis<WorkerAuftrag | null>> =>
-                    gewartet && wunsch?.signal?.aborted ? Promise.resolve({ ok: true, daten: null }) : this.hole(wer, wunsch);
+                    gewartet && wunsch?.signal?.aborted
+                        ? Promise.resolve({ ok: true, daten: null })
+                        : this.jeWorker(wer.worker.wid, () => this.hole(wer, wunsch));
                 const r = await (gewartet ? this.derReiheNach(hole) : hole());
                 const rest = ende - Date.now();
                 if (!r.ok || r.daten || rest <= 0 || !wecker || wunsch?.signal?.aborted) return r;
@@ -463,17 +479,20 @@ export class ProjektWorkerDienst {
         return (await this.inDerHand(wer.worker.wid, wer.koepfe)).filter((s) => s.bis > this.uhr()).map(stueckSicht);
     }
 
-    /** Ein Platz unter den Wartenden; null, wenn der Worker schon so viele hat, wie er Stuecke halten darf. */
+    /** Ein Platz unter den Wartenden; null = keiner frei, kein Projekt, oder der Worker hat schon so viele, wie er Stuecke halten darf. */
     private stelleAn({ worker, koepfe }: Wer): { warte(ms: number, signal?: AbortSignal): Promise<void>; weg(): void } | null {
+        const wartende = [...this.wartet.values()];
         if (
-            this.wartet.size >= WARTENDE_GESAMT ||
+            koepfe.length === 0 ||
+            wartende.length >= WARTENDE_GESAMT ||
+            wartende.filter((w) => w.angelegtVon === worker.angelegtVon).length >= WARTENDE_JE_KONTO ||
             koepfe.some((k) => (this.wartende.get(k.pid)?.size ?? 0) >= WARTENDE_JE_PROJEKT) ||
-            [...this.wartet.values()].filter((wid) => wid === worker.wid).length >= worker.gleichzeitig
+            wartende.filter((w) => w.wid === worker.wid).length >= worker.gleichzeitig
         )
             return null;
         let wecke!: () => void;
         const geweckt = new Promise<void>((los) => (wecke = los));
-        this.wartet.set(wecke, worker.wid);
+        this.wartet.set(wecke, worker);
         for (const { pid } of koepfe) this.wartende.set(pid, (this.wartende.get(pid) ?? new Set<() => void>()).add(wecke));
         return {
             warte: async (ms, signal) => {
@@ -537,14 +556,15 @@ export class ProjektWorkerDienst {
     ): Promise<WorkerErgebnis<WorkerAuftrag | null>> {
         const { worker, schluesselHash } = wer;
         const { pid } = kopf;
+        const mehrere = wer.koepfe.length > 1;
         await this.gibFrei(pid);
         // Erst nur lesen: ist nichts da, braucht es die Kopfsperre nicht. Was hier da ist, wird darunter noch einmal geprueft.
-        const vorab = await this.nimm({ ...worker, pid }, this.store.lesend(kopf), anderswo, knoten);
+        const vorab = await this.nimm({ ...worker, pid }, this.store.lesend(kopf), anderswo, mehrere, knoten);
         if (!('abbruch' in vorab) && !vorab.wert && !vorab.stuecke?.loese?.length) return { ok: true, daten: null };
         const r = await this.store.aendere<ProjektStueckZeile | null>(pid, async (leser) => {
             const ich = await leser.worker(worker.wid, schluesselHash);
             if (!ich) return { abbruch: true, fehler: 'keine_rechte', grund: 'worker' };
-            return this.nimm(ich, leser, anderswo, knoten);
+            return this.nimm(ich, leser, anderswo, mehrere, knoten);
         });
         if (!r.ok) {
             const grund = ('grund' in r && r.grund) || r.fehler;
@@ -554,7 +574,7 @@ export class ProjektWorkerDienst {
         }
         if (!r.wert) return { ok: true, daten: null };
         this.melde(pid);
-        return { ok: true, daten: await this.auftrag(kopf, worker, r.wert, wer.koepfe.length > 1) };
+        return { ok: true, daten: await this.auftrag(kopf, worker, r.wert, mehrere) };
     }
 
     /** Die Frist des eigenen Stuecks neu setzen. */
@@ -659,6 +679,7 @@ export class ProjektWorkerDienst {
         ich: ProjektWorkerZeile,
         leser: ProjektTxLeser,
         anderswo: number,
+        mehrere: boolean,
         knoten?: number,
     ): Promise<Plan<ProjektStueckZeile | null>> {
         const jetzt = this.uhr();
@@ -671,6 +692,7 @@ export class ProjektWorkerDienst {
             ver,
             seit,
             bis: jetzt + WORKER_FRIST_MS,
+            ...(mehrere ? { mehrere } : {}),
         });
 
         const meine: ProjektStueckZeile[] = [];
@@ -1105,6 +1127,12 @@ export class ProjektWorkerDienst {
                   );
         if (treffer.length === 0) return konflikt(hat.length > 0 ? `you hold ${liste}, not that one` : 'kein_stueck');
         const { pid, nr } = treffer[0];
+        // Auch wenn gerade nur eins passt: das gemeinte kann inzwischen weg sein, dann landete das Ergebnis im falschen Projekt.
+        // Die Meldung nennt das uebrige nicht, sonst schriebe ein Modell es einfach ab.
+        if (projekt === undefined && (wer.koepfe.length > 1 || treffer[0].mehrere))
+            return konflikt(
+                `name the project this work came from, as given by fetch_work. If you lost it, call fetch_work with task ${nr}`,
+            );
         const r = await this.store.aendere<T>(pid, async (leser) => {
             const ich = await leser.worker(wid, wer.schluesselHash);
             if (!ich) return { abbruch: true, fehler: 'keine_rechte', grund: 'worker' };

@@ -51,6 +51,7 @@ import {
     type ProjektZugangArt,
     type ProjektZugangNeu,
     type ProjektZugangZeile,
+    type ProjektZuordnung,
 } from './IProjektStore';
 
 /** Ein Projekt, wie es aus einer anderen Ablage kommt: Knoten und Ereignisse mit Langtext. */
@@ -923,17 +924,18 @@ export class PluginProjektStore implements IProjektStore {
     async workerZuordnen(
         pid: string,
         wid: string,
-        hoechstens: number,
+        hoechstens: { readonly worker: number; readonly projekte: number },
         ereignis: KopfEreignis,
-    ): Promise<'zugeordnet' | 'vorhanden' | 'zu_viele' | 'nicht_gefunden'> {
-        return this.amProjekt<'zugeordnet' | 'vorhanden' | 'zu_viele' | 'nicht_gefunden'>(pid, 'nicht_gefunden', async (p) => {
+    ): Promise<ProjektZuordnung> {
+        return this.amProjekt<ProjektZuordnung>(pid, 'nicht_gefunden', async (p) => {
             await p.tx.sperre(Schluessel.sperreBesitzer(p.kopf.besitzerId));
             const worker = await p.arbeit.hole<Worker>(Schluessel.worker(wid));
             if (worker?.angelegtVon !== p.kopf.besitzerId) throw new Rueckroll('nicht_gefunden');
             // Nur die, die es noch gibt: ein Abbruch beim Entfernen kann einen Verweis stehen lassen.
             const liste = (await PluginProjektStore.alleWorker(p.arbeit, pid)).map((w) => w.wid);
             if (liste.includes(wid)) throw new Rueckroll('vorhanden');
-            if (liste.length >= hoechstens) throw new Rueckroll('zu_viele');
+            if (liste.length >= hoechstens.worker) throw new Rueckroll('zu_viele');
+            if (worker.projekte.length >= hoechstens.projekte) throw new Rueckroll('zu_viele_projekte');
             p.arbeit.setze(Schluessel.workerListe(pid), [...liste, wid]);
             await PluginProjektStore.projektAmWorker(p, wid, true);
             await p.ereignis(ereignis);

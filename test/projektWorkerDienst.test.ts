@@ -1314,8 +1314,10 @@ test('Pool: gleichzeitig zaehlt ueber alle Projekte; bei gleicher Nummer muss da
     daten(await dienst.verlaengern(w.schluessel, nr, p1));
     daten(await dienst.liefern(w.schluessel, { knoten: nr, projekt: p2, ergebnis: 'erledigt', befund: 'nur hier' }));
     assert.deepEqual([await stand(p1, nr), await stand(p2, nr)], ['in_arbeit', 'abnahme']);
-    // Jetzt ist die Nummer eindeutig.
-    daten(await dienst.zurueckgeben(w.schluessel, nr));
+    // Die Nummer ist jetzt eindeutig, das Projekt muss trotzdem dabeistehen: gemeint sein kann das abgegebene.
+    const ohneProjekt = await dienst.liefern(w.schluessel, { knoten: nr, ergebnis: 'erledigt', befund: 'aus p2' });
+    assert.ok(!ohneProjekt.ok && ohneProjekt.fehler === 'konflikt' && !ohneProjekt.text.includes(p1), JSON.stringify(ohneProjekt));
+    daten(await dienst.zurueckgeben(w.schluessel, nr, p1));
     // Lesen: nur mit Projekt, wenn er in keinem oder in mehreren etwas haelt.
     const ohne = await dienst.lesen(w.schluessel, {});
     assert.ok(!ohne.ok && ohne.text.includes(p1) && ohne.text.includes(p2));
@@ -1342,7 +1344,10 @@ test('Pool: herausnehmen gibt nur dort alles frei; Schluessel und andere Projekt
     assert.equal((await dienst.herausnehmen(ich, p1, w.wid)).ok, false);
     const r = await dienst.liefern(w.schluessel, { projekt: p1, knoten: n1, ergebnis: 'erledigt', befund: 'x' });
     assert.ok(!r.ok && r.fehler === 'ungueltig');
-    daten(await dienst.liefern(w.schluessel, { knoten: n2, ergebnis: 'erledigt', befund: 'x' }));
+    // Auch wenn nur noch ein Projekt uebrig ist, landet ein Ergebnis aus dem anderen nicht dort.
+    assert.equal((await dienst.liefern(w.schluessel, { knoten: n2, ergebnis: 'erledigt', befund: 'aus p1' })).ok, false);
+    assert.equal(await stand(p2, n2), 'in_arbeit');
+    daten(await dienst.liefern(w.schluessel, { projekt: p2, knoten: n2, ergebnis: 'erledigt', befund: 'x' }));
     daten(await dienst.herausnehmen(ich, p2, w.wid));
     assert.equal(daten(await dienst.naechste(w.schluessel)), null);
     assert.deepEqual(daten(await dienst.projekte(w.schluessel)), []);
@@ -1384,7 +1389,7 @@ test('Pool: herausgenommen mitten im Aufruf ist kein ungueltiger Schluessel', as
     assert.equal(daten(await mitten().naechste(w.schluessel)), null);
     daten(await dienst.zuordnen(ich, p1, w.wid));
     assert.equal(daten(await dienst.naechste(w.schluessel))?.knoten, nr);
-    const r = await mitten().liefern(w.schluessel, { knoten: nr, ergebnis: 'erledigt', befund: 'x' });
+    const r = await mitten().liefern(w.schluessel, { projekt: p1, knoten: nr, ergebnis: 'erledigt', befund: 'x' });
     assert.ok(!r.ok && r.fehler === 'konflikt', JSON.stringify(r));
     assert.equal(await stand(p1, nr), 'freigegeben');
 });
@@ -1399,6 +1404,36 @@ test('Pool: ein wartender Abruf wacht auf, in welchem seiner Projekte auch immer
     dienst.geaendert(p2);
     const a = daten(await wartet);
     assert.deepEqual([a?.pid, a?.knoten], [p2, nr]);
+});
+
+test('Pool: parallele Abrufe und Zuordnungen umgehen keine Grenze', async () => {
+    const pids = await Promise.all(Array.from({ length: 30 }, () => projekt()));
+    const w = daten(await dienst.eintragen(ich, { ...PROFIL, name: 'A', rollen: ['bauen'], gleichzeitig: 2 }));
+    await Promise.all(pids.map((pid) => dienst.zuordnen(ich, pid, w.wid)));
+    const drin = daten(await dienst.pool(ich)).worker[0].projekte.map((p) => p.pid);
+    assert.equal(drin.length, 20);
+    for (const pid of drin.slice(0, 5)) await aufgabe(pid, 'a', true);
+    await Promise.all([...drin.slice(0, 5).map((pid) => dienst.naechste(w.schluessel, { projekt: pid })), dienst.naechste(w.schluessel)]);
+    assert.equal(daten(await dienst.haelt(w.schluessel)).length, 2);
+});
+
+test('Pool: ein Konto belegt nicht alle Warteplaetze; ohne Projekt wartet niemand', async () => {
+    const pids = [await projekt(), await projekt()];
+    const abbruch = new AbortController();
+    const offen: Promise<unknown>[] = [];
+    for (let i = 0; i < 6; i++) {
+        const w = await worker(pids[i % 2], `w${i}`, ['bauen'], '', { gleichzeitig: 10 });
+        for (let j = 0; j < 10; j++) offen.push(dienst.naechste(w.schluessel, { warten: 20_000, signal: abbruch.signal }));
+    }
+    await new Promise((r) => setTimeout(r, 100));
+    const plaetze = (dienst as unknown as { wartet: Map<unknown, unknown> }).wartet;
+    assert.equal(plaetze.size, 40);
+    const allein = daten(await dienst.eintragen('anderer', { ...PROFIL, name: 'x', rollen: ['bauen'] }));
+    const start = Date.now();
+    assert.equal(daten(await dienst.naechste(allein.schluessel, { warten: 20_000 })), null);
+    assert.ok(Date.now() - start < 1000, 'ohne Projekt sofort');
+    abbruch.abort();
+    await Promise.all(offen);
 });
 
 test('Pool: hoechstens 50 Worker je Nutzer; ein volles oder fremdes Projekt verhindert das Eintragen ganz', async () => {
