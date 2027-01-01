@@ -287,6 +287,69 @@ input[type='range'] {
     cursor: pointer;
     touch-action: pan-y;
 }
+.zeile.oben {
+    align-items: flex-start;
+}
+.zeile.oben > span {
+    padding-top: 11px;
+}
+.zeile .breit {
+    width: auto;
+    flex: 1;
+}
+.zeile .seg {
+    background: #252a36;
+    min-width: 0;
+}
+.chips,
+.farben {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    flex: 1;
+    min-width: 0;
+    padding: 2px 0;
+}
+.chips button[aria-pressed='true'] {
+    background: #f3c876;
+    color: #241a06;
+    font-weight: 600;
+}
+.farben button,
+.farben label {
+    width: 44px;
+    height: 44px;
+    padding: 5px;
+    border-radius: 50%;
+    background: none;
+    position: relative;
+}
+.farben svg {
+    display: block;
+    width: 34px;
+    height: 34px;
+}
+.farben button[aria-pressed='true'],
+.farben .an {
+    box-shadow: inset 0 0 0 3px #fff;
+}
+.farben input {
+    display: block;
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    border: 3px dotted #aaa599;
+    border-radius: 50%;
+    background: none;
+    cursor: pointer;
+}
+.farben input::-webkit-color-swatch-wrapper {
+    padding: 2px;
+}
+.farben input::-webkit-color-swatch {
+    border: 0;
+    border-radius: 50%;
+}
 .wahl {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));

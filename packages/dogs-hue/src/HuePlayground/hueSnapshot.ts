@@ -7,22 +7,49 @@
  * ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
  */
 import { api } from 'node-hue-api';
-import type { HuePlaygroundLightEntry, HuePlaygroundSnapshot } from './types';
+import type { HueLightKind, HuePlaygroundLightEntry, HuePlaygroundSnapshot } from './types';
 import { wrapHueApiError } from './hueBridgeErrors';
 
 /** The Bridge client of node-hue-api. */
 export type HueApiClient = Awaited<ReturnType<ReturnType<typeof api.createLocal>['connect']>>;
+
+interface RawState {
+    on?: boolean;
+    bri?: number;
+    reachable?: boolean;
+    xy?: unknown;
+    ct?: unknown;
+    colormode?: string;
+}
+
+/** The kind of a lantern: by its Hue type, for unknown types by what its state carries. */
+function kindOf(type: string, state: RawState | undefined): HueLightKind {
+    const t = type.toLowerCase();
+    if (t.includes('on/off')) return 'plug';
+    if (t.includes('color light') || Array.isArray(state?.xy)) return 'color';
+    if (t.includes('color temperature') || typeof state?.ct === 'number') return 'ambiance';
+    return typeof state?.bri === 'number' ? 'white' : 'plug';
+}
+
+function colorOf(kind: HueLightKind, state: RawState | undefined): Pick<HuePlaygroundLightEntry, 'xy' | 'ct'> {
+    const xy = state?.xy;
+    if (kind === 'color' && state?.colormode !== 'ct' && Array.isArray(xy) && typeof xy[0] === 'number' && typeof xy[1] === 'number')
+        return { xy: [xy[0], xy[1]] };
+    return (kind === 'color' || kind === 'ambiance') && typeof state?.ct === 'number' ? { ct: state.ct } : {};
+}
 
 /** Map a raw lantern from the Bridge's unknowable depths into a readable entry. */
 function mapLight(raw: unknown, rooms: ReadonlyMap<string, string>): HuePlaygroundLightEntry {
     const L = raw as {
         id?: string | number;
         name?: string;
+        type?: string;
         uniqueid?: string;
-        state?: { on?: boolean; bri?: number; reachable?: boolean };
+        state?: RawState;
     };
     const state = L.state;
     const bri = state?.bri;
+    const kind = kindOf(String(L.type ?? ''), state);
     return {
         id: L.id ?? '',
         name: String(L.name ?? ''),
@@ -30,6 +57,8 @@ function mapLight(raw: unknown, rooms: ReadonlyMap<string, string>): HuePlaygrou
         bri: typeof bri === 'number' ? bri : null,
         room: rooms.get(String(L.id)) ?? '',
         reachable: state?.reachable !== false,
+        kind,
+        ...colorOf(kind, state),
         ...(L.uniqueid !== undefined ? { uniqueid: L.uniqueid } : {}),
     };
 }

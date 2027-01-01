@@ -14,12 +14,15 @@
  * bleibt aus, bis in ihrem Raum eine Ebene gestartet wird oder jemand sie wieder einschaltet. Verschwindet die letzte Ebene aus einem
  * Raum, kommt der Stand zurueck, den die Lampe davor hatte.
  *
+ * Bewegungsmelder werden nur gefragt, wenn eine laufende Ebene auf sie wartet oder die Seite offen ist. Eine Ebene „bei Bewegung“ zaehlt,
+ * solange ihr Melder etwas sieht und danach noch ihren Nachlauf; dazwischen ist sie fuer die Lampen nicht da.
+ *
  * Die Ebenen laufen nur, wenn jemand sie gestartet hat (`an`, gespeichert, anfangs aus). Steckdosen fasst der Takt nie von selbst an.
  */
 
 import type { HuePlaygroundLightEntry } from '../HuePlayground/types';
-import type { HueZustand, IHueBridge } from './bridge';
-import { erzeugeEbenen, type Ebene } from './ebenen';
+import type { HueMelder, HueZustand, IHueBridge } from './bridge';
+import { erzeugeEbenen, type Ebene, type Ton } from './ebenen';
 import { saubereWohnung, type WohnungInhalt } from './sauber';
 import { erzeugeSzene, type LampenPlatz, type Szene } from './szene';
 import type { HueSpeicher } from './typen';
@@ -36,19 +39,25 @@ interface Wohnung {
     ebenen: Ebene[];
 }
 
+/** Stand einer Lampe, der sich wiederherstellen laesst. */
+interface Lichtstand {
+    on: boolean;
+    bri?: number | null;
+    xy?: [number, number];
+    ct?: number;
+}
+
 /** Was ueber einen Neustart hinweg zu einer Lampe gemerkt wird. Aendert sich selten. */
 interface Merkzettel {
     /** Stand, bevor die erste Ebene sie uebernahm. */
-    vorher?: { on: boolean; bri: number | null };
+    vorher?: Lichtstand;
     /** Von Hand ausgeschaltet. */
     hand?: true;
 }
 
 /** Ein einzelner Schaltbefehl, kommt vor den Ebenen dran. */
-interface Wunsch {
+interface Wunsch extends Lichtstand {
     id: string;
-    on: boolean;
-    bri?: number | null;
     /** Schon so oft gescheitert. */
     versuche?: number;
 }
@@ -58,6 +67,9 @@ export interface TaktLampe extends HuePlaygroundLightEntry {
     id: string;
     von: number;
     ziel: number | null;
+    /** Farben, von der die Ueberblendung kommt und zu der sie geht. */
+    vonFarbe: Ton;
+    farbe: Ton;
     start: number;
     dauer: number;
     eilig: boolean;
@@ -68,6 +80,25 @@ export interface TaktLampe extends HuePlaygroundLightEntry {
     sperre: number;
 }
 
+interface Soll {
+    wert: number;
+    farbe: Ton;
+}
+
+interface Wahl extends Soll {
+    l: TaktLampe;
+    dauer: number;
+}
+
+/** Ein Bewegungsmelder im Takt; `zuletzt` in ms: wann er das letzte Mal Bewegung sah. */
+export interface TaktMelder extends HueMelder {
+    bewegung: boolean;
+    reachable: boolean;
+    akku: number | null;
+    dunkel: boolean | null;
+    zuletzt: number | null;
+}
+
 export interface TaktStand {
     readonly nr: number;
     readonly an: boolean;
@@ -75,6 +106,9 @@ export interface TaktStand {
     readonly fehler: boolean;
     readonly alter: number | null;
     readonly lights: readonly unknown[];
+    readonly melder: readonly unknown[];
+    /** Ausgeloeste Ebenen und seit wann (Zeit des Takts). */
+    readonly aktiv: Readonly<Record<string, number>>;
 }
 
 export type SpeicherErgebnis = { ok: true; nr: number } | { ok: false; grund: 'veraltet' | 'form' | 'zu_gross' };
@@ -94,6 +128,10 @@ export class HueTakt {
     static readonly AUFFRISCHEN_MS = 60_000;
     static readonly SPERRE_MS = 5_000;
     static readonly FEHLER_MAX_MS = 30_000;
+    /** So oft wird jeder Melder gefragt; mit vielen Meldern seltener, damit Zeit fuer die Lampen bleibt. */
+    static readonly MELDER_MS = 1_000;
+    static readonly MELDER_LISTE_MS = 600_000;
+    static readonly DUNKEL_MS = 5_000;
     /** Unter der Wertgrenze des Plugin-Speichers (64 KB). */
     static readonly WOHNUNG_MAX = 60_000;
     /** Nullpunkt der Takt-Zeit: fest, damit Ebenen einen Neustart ueberstehen, und nah, damit die Zahlen klein bleiben. */
@@ -115,6 +153,14 @@ export class HueTakt {
     private naechsteAbfrage = 0;
     private letzteAbfrage: number | null = null;
     private fehlversuche = 0;
+    private melder = new Map<string, TaktMelder>();
+    private naechsteListe = 0;
+    private naechsterMelder = 0;
+    private reihe: Array<() => Promise<void>> = [];
+    private naechstesDunkel = 0;
+    private aktiv: Record<string, number> = {};
+    /** Zum Ausprobieren ausgeloest: Ebene → ms. */
+    private probe = new Map<string, number>();
     private gesehen = -Infinity;
     private schreibt: Promise<unknown> = Promise.resolve();
 
@@ -169,7 +215,10 @@ export class HueTakt {
         await this.lade();
         const jetzt = this.jetzt();
         if (jetzt >= this.naechsteAbfrage) await this.frage(jetzt);
-        else if (this.fehlversuche === 0) await this.befiehl(jetzt);
+        else if (this.fehlversuche === 0 && !(await this.frageMelder(jetzt))) {
+            this.loeseAus(jetzt);
+            await this.befiehl(jetzt);
+        }
         if (this.merkNeu) await this.speichereMerk();
         const ruhig = this.wuensche.length === 0 && !this.wohnung.an;
         return ruhig ? Math.max(this.pause, 400) : this.pause;
@@ -231,6 +280,85 @@ export class HueTakt {
         if (this.wohnung.szene) SZ.ergaenze(this.wohnung.szene, [...lampen.values()]);
     }
 
+    private wartet(e: Ebene): boolean {
+        return this.wohnung.an && e.an && e.wann === 'bewegung';
+    }
+
+    /** Hoechstens eine Anfrage an die Melder; `false`, wenn gerade keine ansteht. */
+    private async frageMelder(jetzt: number): Promise<boolean> {
+        const wartend = this.wohnung.ebenen.some((e) => this.wartet(e));
+        if (!wartend && jetzt - this.gesehen >= HueTakt.ZUSCHAUER_MS) return false;
+        if (this.reihe.length === 0 && jetzt >= this.naechsterMelder) this.planeMelder(jetzt, wartend);
+        const tu = this.reihe.shift();
+        if (!tu) return false;
+        try {
+            await tu();
+        } catch (err) {
+            // Ob die Bridge ganz weg ist, merkt die Abfrage der Lampen.
+            this.log('warn', `[hue] Bewegungsmelder nicht lesbar (${(err as Error)?.name ?? 'Fehler'})`);
+            this.reihe = [];
+            this.naechsterMelder = jetzt + HueTakt.SPERRE_MS;
+        }
+        return true;
+    }
+
+    private planeMelder(jetzt: number, wartend: boolean): void {
+        if (jetzt >= this.naechsteListe) {
+            this.naechsteListe = jetzt + HueTakt.MELDER_LISTE_MS;
+            this.reihe.push(async () => {
+                try {
+                    this.setzeMelder(await this.bridge.melder());
+                } catch (err) {
+                    this.naechsteListe = jetzt + 60_000;
+                    throw err;
+                }
+            });
+            return;
+        }
+        const alle = [...this.melder.values()];
+        this.naechsterMelder = jetzt + Math.max(HueTakt.MELDER_MS, alle.length * 500) * (wartend ? 1 : 2);
+        for (const m of alle) this.reihe.push(() => this.liesMelder(m));
+        if (jetzt < this.naechstesDunkel) return;
+        this.naechstesDunkel = jetzt + HueTakt.DUNKEL_MS;
+        for (const m of alle) {
+            const { lichtId } = m;
+            if (lichtId !== null)
+                this.reihe.push(async () => {
+                    m.dunkel = await this.bridge.liesDunkel(lichtId);
+                });
+        }
+    }
+
+    private setzeMelder(liste: readonly HueMelder[]): void {
+        const leer = { bewegung: false, reachable: true, akku: null, dunkel: null, zuletzt: null };
+        this.melder = new Map(liste.map((m) => [m.id, { ...leer, ...this.melder.get(m.id), ...m }]));
+        if (this.wohnung.szene) SZ.ergaenzeMelder(this.wohnung.szene, liste);
+    }
+
+    private async liesMelder(m: TaktMelder): Promise<void> {
+        const s = await this.bridge.liesMelder(m.id);
+        m.bewegung = s.bewegung && s.reachable;
+        m.reachable = s.reachable;
+        m.akku = s.akku;
+        if (m.bewegung) m.zuletzt = this.jetzt();
+    }
+
+    /** Welche Ebenen „bei Bewegung“ gerade leuchten. Dunkel muss es nur beim Angehen sein: danach macht die Ebene selbst hell. */
+    private loeseAus(jetzt: number): void {
+        const aktiv: Record<string, number> = {};
+        for (const e of this.wohnung.ebenen) {
+            if (!this.wartet(e)) continue;
+            const frisch = (ms: number | null | undefined): boolean => typeof ms === 'number' && jetzt - ms < e.nachlauf * 1000;
+            const probe = frisch(this.probe.get(e.id));
+            const wach = e.melder.map((id) => this.melder.get(id)).filter((m) => frisch(m?.zuletzt));
+            if (!probe && wach.length === 0) continue;
+            const schon = this.aktiv[e.id];
+            if (schon !== undefined) aktiv[e.id] = schon;
+            else if (probe || !e.dunkel || wach.some((m) => m?.dunkel !== false)) aktiv[e.id] = this.zeit(jetzt);
+        }
+        this.aktiv = aktiv;
+    }
+
     /** Der neue Stand einer Lampe gegen den gemerkten: Strom weg, Strom wieder da, von Hand geschaltet. */
     private abgleich(alt: TaktLampe | undefined, neu: HuePlaygroundLightEntry & { id: string }, jetzt: number): TaktLampe {
         const l: TaktLampe = {
@@ -238,12 +366,17 @@ export class HueTakt {
             ziel: null,
             start: 0,
             dauer: 1,
+            vonFarbe: EB.WARM,
+            farbe: EB.WARM,
             eilig: false,
             weg: null,
             zurueck: null,
             letzter: 0,
             sperre: 0,
             ...alt,
+            // Farbe und Weisston gelten nur aus der neuen Meldung: eins von beiden fehlt immer.
+            xy: undefined,
+            ct: undefined,
             ...neu,
         };
         if (!l.reachable) {
@@ -301,25 +434,44 @@ export class HueTakt {
     }
 
     /** Das Soll einer Lampe zur Zeit `t`; ein Streifen bekommt den Mittelwert seines Verlaufs. `null` = keine Ebene. */
-    private soll(l: TaktLampe, t: number, grenzen: ReturnType<typeof SZ.grenzen>): number | null {
+    private soll(l: TaktLampe, t: number, grenzen: ReturnType<typeof SZ.grenzen>, ebenen: readonly Ebene[]): Soll | null {
         const szene = this.wohnung.szene;
         const p = this.platz(l);
         if (!this.wohnung.an || !szene || !p) return null;
         let summe = 0;
         let n = 0;
+        let gewicht = 0;
+        const misch: Ton = [0, 0, 0];
+        const ton: Ton = [0, 0, 0];
         for (const [x, y] of SZ.orte(p, 5)) {
             const raum = SZ.raumAn(szene, x, y);
-            const v = raum ? EB.licht(this.wohnung.ebenen, raum.id, x, y, t, p.z, grenzen) : null;
+            const v = raum ? EB.licht(ebenen, raum.id, x, y, t, p.z, grenzen, ton, l.kind === 'color') : null;
             if (v === null) continue;
             summe += v;
             n++;
+            gewicht += v + 1e-6;
+            for (let i = 0; i < 3; i++) misch[i] += (v + 1e-6) * ton[i];
         }
-        return n > 0 ? summe / n : null;
+        if (n === 0) return null;
+        const farbe = misch.map((v) => Math.round(v / gewicht)) as Ton;
+        return { wert: summe / n, farbe: EB.zeigbar(l.kind, farbe) };
     }
 
-    private static ist(l: TaktLampe, zeit: number): number {
-        if (l.ziel === null) return l.von;
-        return l.von + (l.ziel - l.von) * Math.min(1, Math.max(0, (zeit - l.start) / l.dauer));
+    private static ist(l: TaktLampe, zeit: number): { wert: number; farbe: Ton } {
+        if (l.ziel === null) return { wert: l.von, farbe: l.farbe };
+        const k = Math.min(1, Math.max(0, (zeit - l.start) / l.dauer));
+        return { wert: l.von + (l.ziel - l.von) * k, farbe: l.farbe.map((v, i) => l.vonFarbe[i] + (v - l.vonFarbe[i]) * k) as Ton };
+    }
+
+    private static abstand(a: Ton, b: Ton): number {
+        return Math.max(...a.map((v, i) => Math.abs(v - b[i]))) / 255;
+    }
+
+    /** Die Farbe fuer die Bridge, nur was die Lampe versteht. */
+    private static farbBefehl(l: TaktLampe, farbe: Ton): Pick<HueZustand, 'xy' | 'ct'> {
+        if (l.kind === 'color') return { xy: EB.zuXy(farbe) };
+        if (l.kind === 'ambiance') return { ct: Math.min(454, Math.max(153, Math.round(1e6 / EB.alsKelvin(farbe)))) };
+        return {};
     }
 
     private async befiehl(jetzt: number): Promise<void> {
@@ -330,53 +482,76 @@ export class HueTakt {
         }
         const wahl = this.waehle(jetzt);
         if (!wahl) return;
-        const { l, wert, dauer } = wahl;
+        const { l, wert, farbe, dauer } = wahl;
         const aus = wert < HueTakt.AUS;
         // `on` nur, wenn sie wirklich angehen soll: sonst schaltete der naechste Befehl wieder ein, was jemand gerade ausgemacht hat.
         const leuchtetSchon = !l.eilig && l.ziel !== null && l.ziel >= HueTakt.AUS;
         const transitiontime = Math.round(dauer * 10);
         const bri = Math.max(1, Math.round(wert * 254));
-        const zustand: HueZustand = aus ? { on: false, transitiontime } : { ...(leuchtetSchon ? {} : { on: true }), bri, transitiontime };
+        const zustand: HueZustand = aus
+            ? { on: false, transitiontime }
+            : {
+                  ...(leuchtetSchon ? {} : { on: true }),
+                  bri,
+                  ...(leuchtetSchon && HueTakt.abstand(farbe, l.farbe) < HueTakt.SCHWELLE ? {} : HueTakt.farbBefehl(l, farbe)),
+                  transitiontime,
+              };
         if (!(await this.setze(l, zustand, jetzt))) return;
         // Waehrend der Befehl unterwegs war, hielt jemand die Ebenen an: dann hat die Lampe kein Ziel mehr.
         if (!this.wohnung.an) return;
         const zeit = this.zeit(jetzt);
-        l.von = HueTakt.ist(l, zeit);
+        const ist = HueTakt.ist(l, zeit);
+        l.von = ist.wert;
+        l.vonFarbe = leuchtetSchon ? ist.farbe : farbe;
+        // Im Dunkeln geht keine Farbe an die Lampe: die alte gilt weiter, bis sie wieder angeht.
+        if (!aus) l.farbe = farbe;
         l.ziel = wert;
         l.start = zeit;
         l.dauer = dauer;
         l.eilig = false;
     }
 
-    private waehle(jetzt: number): { l: TaktLampe; wert: number; dauer: number } | null {
+    private waehle(jetzt: number): Wahl | null {
         const szene = this.wohnung.szene;
         if (!szene) return null;
         const grenzen = SZ.grenzen(szene);
         const zeit = this.zeit(jetzt);
         const bereit = [...this.lampen.values()].filter((l) => l.reachable && this.leuchtet(l));
         const dauer = Math.max(0.5, (bereit.length * this.pause) / 1000);
-        let beste: { l: TaktLampe; wert: number; dauer: number } | null = null;
+        const ebenen = EB.laufende(this.wohnung.ebenen, this.aktiv);
+        let beste: Wahl | null = null;
         let hoechste = HueTakt.SCHWELLE;
         for (const l of bereit) {
             if (jetzt < l.sperre) continue;
             const d = l.eilig ? 0.4 : dauer;
-            const wert = this.soll(l, zeit + d, grenzen);
+            const soll = this.soll(l, zeit + d, grenzen, ebenen);
             const zettel = this.merk.get(l.id);
-            if (wert === null) {
+            if (soll === null) {
                 l.eilig = false;
                 if (zettel?.vorher) this.gibZurueck(l, zettel.vorher);
                 continue;
             }
             if (zettel?.hand) continue;
-            if (!zettel?.vorher) this.setzeMerk(l.id, { ...zettel, vorher: { on: l.on, bri: l.bri } });
+            const { wert, farbe } = soll;
+            if (!zettel?.vorher) this.setzeMerk(l.id, { ...zettel, vorher: this.davor(l) });
             const alt = jetzt - l.letzter > HueTakt.AUFFRISCHEN_MS ? 0.02 : 0;
-            const rang = l.eilig ? 9 : l.ziel === null ? 3 : Math.max(alt, Math.abs(wert - l.ziel));
+            const bunt = wert < HueTakt.AUS ? 0 : HueTakt.abstand(farbe, l.farbe) * 0.6;
+            const rang = l.eilig ? 9 : l.ziel === null ? 3 : Math.max(alt, bunt, Math.abs(wert - l.ziel));
             if (rang > hoechste) {
                 hoechste = rang;
-                beste = { l, wert, dauer: d };
+                beste = { l, wert, farbe, dauer: d };
             }
         }
         return beste;
+    }
+
+    /** Der Stand vor der ersten Ebene. Steht das Zurueckgeben noch aus, gilt dieser Stand und nicht das Licht von eben. */
+    private davor(l: TaktLampe): Lichtstand {
+        const offen = this.wuensche.find((w) => w.id === l.id);
+        if (!offen) return { on: l.on, bri: l.bri, ...(l.xy ? { xy: l.xy } : l.ct ? { ct: l.ct } : {}) };
+        this.wuensche = this.wuensche.filter((w) => w !== offen);
+        const { on, bri, xy, ct } = offen;
+        return { on, bri, ...(xy ? { xy } : ct ? { ct } : {}) };
     }
 
     /** Die letzte Ebene ist weg: einmal der Stand von davor, ausser jemand hat die Lampe inzwischen selbst ausgeschaltet. */
@@ -392,9 +567,14 @@ export class HueTakt {
     private async erfuelle(wunsch: Wunsch, jetzt: number): Promise<void> {
         const l = this.lampen.get(wunsch.id);
         if (!l?.reachable) return;
-        const bri = wunsch.on && typeof wunsch.bri === 'number' ? { bri: wunsch.bri } : {};
-        if (await this.setze(l, { on: wunsch.on, ...bri }, jetzt)) {
-            l.on = wunsch.on;
+        const licht = !wunsch.on
+            ? {}
+            : {
+                  ...(typeof wunsch.bri === 'number' ? { bri: wunsch.bri } : {}),
+                  ...(wunsch.xy ? { xy: wunsch.xy } : wunsch.ct ? { ct: wunsch.ct } : {}),
+              };
+        if (await this.setze(l, { on: wunsch.on, ...licht }, jetzt)) {
+            Object.assign(l, { on: wunsch.on }, licht);
             return;
         }
         const versuche = (wunsch.versuche ?? 0) + 1;
@@ -433,6 +613,8 @@ export class HueTakt {
             zeit: this.zeit(jetzt),
             fehler: this.fehlversuche > 0,
             alter: this.letzteAbfrage === null ? null : jetzt - this.letzteAbfrage,
+            aktiv: this.aktiv,
+            melder: [...this.melder.values()],
             lights: [...this.lampen.values()].map((l) => ({
                 id: l.id,
                 name: l.name,
@@ -440,15 +622,32 @@ export class HueTakt {
                 on: l.on,
                 bri: l.bri,
                 reachable: l.reachable,
+                kind: l.kind,
                 hand: this.merk.get(l.id)?.hand === true,
                 // Ohne Ebene zaehlt, was die Bridge meldet.
-                ...(l.ziel === null ? { von: l.on ? (l.bri ?? 0) / 254 : 0, ziel: null } : { von: l.von, ziel: l.ziel }),
+                ...(l.ziel === null
+                    ? { von: l.on ? (l.bri ?? 0) / 254 : 0, ziel: null, vonFarbe: HueTakt.gemeldet(l), farbe: HueTakt.gemeldet(l) }
+                    : { von: l.von, ziel: l.ziel, vonFarbe: l.vonFarbe, farbe: l.farbe }),
                 start: l.start,
                 dauer: l.dauer,
                 weg: l.weg,
                 zurueck: l.zurueck,
             })),
         };
+    }
+
+    /** Die Farbe, die die Bridge zuletzt meldete. */
+    private static gemeldet(l: TaktLampe): Ton {
+        if (l.xy) return EB.ausXy(l.xy);
+        return l.ct ? EB.kelvin(1e6 / l.ct) : EB.WARM;
+    }
+
+    /** Eine Ebene „bei Bewegung“ ohne Melder ausloesen; `false`, wenn sie gerade gar nicht wartet. */
+    async probiere(id: string): Promise<boolean> {
+        await this.lade();
+        if (!this.wohnung.ebenen.some((e) => e.id === id && this.wartet(e))) return false;
+        this.probe = new Map([[id, this.jetzt()]]);
+        return true;
     }
 
     async lies(): Promise<{ nr: number; an: boolean } & WohnungInhalt> {
@@ -517,7 +716,10 @@ export class HueTakt {
             // Beim Start zuerst nachsehen: der Stand von davor soll frisch sein, danach gilt der schnelle Abstand.
             if (neu.an && !this.wohnung.an) this.naechsteAbfrage = Math.min(this.naechsteAbfrage, this.jetzt());
             this.wohnung = neu;
-            if (neu.szene) SZ.ergaenze(neu.szene, [...this.lampen.values()]);
+            if (neu.szene) {
+                SZ.ergaenze(neu.szene, [...this.lampen.values()]);
+                SZ.ergaenzeMelder(neu.szene, [...this.melder.values()]);
+            }
             return { ok: true, nr: neu.nr };
         });
         this.schreibt = lauf.catch(() => undefined);

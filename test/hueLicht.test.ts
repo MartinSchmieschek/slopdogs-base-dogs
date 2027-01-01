@@ -17,6 +17,8 @@ import {
     type Ebene,
     type EbenenArt,
     type HuePlaygroundLightEntry,
+    type HueMelder,
+    type HueMelderStand,
     type HuePluginAntwort,
     type HueZustand,
     type IHueBridge,
@@ -73,6 +75,8 @@ class Nachbau implements IHueBridge {
     abfragen = 0;
     kaputt = false;
     lehntAb = '';
+    sensoren = new Map<string, HueMelderStand & { name: string; dunkel: boolean | null }>();
+    gelesen = 0;
 
     constructor() {
         this.haenge('1', 'Links');
@@ -82,7 +86,7 @@ class Nachbau implements IHueBridge {
     }
 
     haenge(id: string, room: string, bri: number | null = 100): void {
-        this.lichter.set(id, { id, name: `Lampe ${id}`, room, on: true, bri, reachable: true });
+        this.lichter.set(id, { id, name: `Lampe ${id}`, room, on: true, bri, reachable: true, kind: bri === null ? 'plug' : 'white' });
     }
 
     aendere(id: string, mehr: Partial<HuePlaygroundLightEntry>): void {
@@ -95,12 +99,35 @@ class Nachbau implements IHueBridge {
         return [...this.lichter.values()].map((l) => ({ ...l }));
     }
 
+    async melder(): Promise<HueMelder[]> {
+        return [...this.sensoren].map(([id, s]) => ({ id, name: s.name, lichtId: `${id}0` }));
+    }
+
+    async liesMelder(id: string): Promise<HueMelderStand> {
+        this.gelesen++;
+        const { bewegung, reachable, akku } = this.sensoren.get(id)!;
+        return { bewegung, reachable, akku };
+    }
+
+    async liesDunkel(lichtId: string): Promise<boolean | null> {
+        return this.sensoren.get(lichtId.slice(0, -1))!.dunkel;
+    }
+
+    melde(id: string, bewegung: boolean, dunkel: boolean | null = true): void {
+        this.sensoren.set(id, { name: `Melder Rechts ${id}`, bewegung, reachable: true, akku: 90, dunkel });
+    }
+
     async setze(id: string, z: HueZustand): Promise<void> {
         if (id === this.lehntAb) throw new Error('abgelehnt');
         // Wie die echte Bridge: nur Helligkeit an eine ausgeschaltete Lampe wird abgelehnt.
         if (z.on === undefined && !this.lichter.get(id)!.on) throw new Error('device is set to off');
         this.befehle.push({ id, ...z });
-        this.aendere(id, { ...(z.on === undefined ? {} : { on: z.on }), ...(z.bri ? { bri: z.bri } : {}) });
+        this.aendere(id, {
+            ...(z.on === undefined ? {} : { on: z.on }),
+            ...(z.bri ? { bri: z.bri } : {}),
+            ...(z.xy ? { xy: [...z.xy] } : {}),
+            ...(z.ct ? { ct: z.ct } : {}),
+        });
     }
 }
 
@@ -480,6 +507,202 @@ test('Sonnenaufgang beginnt mit dem Start, nicht mit dem Anlegen', async () => {
     await a.laufe(10_000);
     assert.ok(a.bridge.befehle.length > 0);
     assert.ok(a.bridge.befehle.every((b) => (b.bri ?? 0) < 30));
+});
+
+const ROT: [number, number, number] = [255, 30, 15];
+
+test('Farbe: jede Lampenart bekommt nur, was sie kann, und beim Anhalten ihre alte Farbe', async () => {
+    const a = aufbau();
+    a.bridge.aendere('1', { kind: 'color', xy: [0.2, 0.3] });
+    a.bridge.aendere('2', { kind: 'ambiance', ct: 250 });
+    await a.laufe(500);
+    await a.richte([ebene('ruhe', ['a', 'b'], { farbe: ROT })]);
+    await a.laufe(4_000);
+    const erster = (id: string) => a.bridge.befehle.find((b) => b.id === id)!;
+    assert.ok(erster('1').xy![0] > 0.6 && erster('1').ct === undefined, JSON.stringify(erster('1')));
+    assert.ok(erster('2').ct! > 400 && erster('2').xy === undefined, JSON.stringify(erster('2')));
+    assert.ok(erster('3').ct === undefined && erster('3').xy === undefined && erster('3').bri! > 0);
+    // Die Farbe wechselt, die Helligkeit nicht
+    a.bridge.befehle = [];
+    const { nr, szene: s, ebenen } = await a.takt.lies();
+    await a.takt.speichere({ nr, szene: s, ebenen: [{ ...ebenen[0], farbe: [35, 70, 255] }] });
+    await a.laufe(4_000);
+    assert.ok(erster('1').xy![0] < 0.2, JSON.stringify(erster('1')));
+    assert.equal(erster('2').ct, 154);
+    assert.equal(erster('3'), undefined, 'eine reine Weisslampe merkt von der Farbe nichts');
+    a.bridge.befehle = [];
+    await a.takt.laufen(false);
+    await a.laufe(3_000);
+    assert.deepEqual(erster('1'), { id: '1', on: true, bri: 100, xy: [0.2, 0.3] });
+    assert.deepEqual(erster('2'), { id: '2', on: true, bri: 100, ct: 250 });
+    assert.deepEqual(erster('3'), { id: '3', on: true, bri: 100 });
+});
+
+test('Ebene nur fuer farbige oder nur fuer weisse Lampen', async () => {
+    const a = aufbau();
+    a.bridge.aendere('1', { kind: 'color' });
+    a.bridge.aendere('2', { kind: 'ambiance' });
+    await a.laufe(500);
+    await a.richte([ebene('ruhe', ['a', 'b'], { nur: 'farbe' })]);
+    await a.laufe(3_000);
+    assert.deepEqual([...new Set(a.bridge.befehle.map((b) => b.id))], ['1']);
+    const { nr, szene: s, ebenen } = await a.takt.lies();
+    await a.takt.speichere({ nr, szene: s, ebenen: [{ ...ebenen[0], nur: 'weiss' }] });
+    a.bridge.befehle = [];
+    await a.laufe(3_000);
+    assert.deepEqual([...new Set(a.bridge.befehle.map((b) => b.id))].sort(), ['1', '2', '3']);
+    assert.equal(a.bridge.lichter.get('1')!.bri, 100, 'die Farblampe ist zurueck auf ihrem Stand');
+});
+
+test('Farben: Weisstoene, Umrechnung und Mischung', () => {
+    for (const k of [2200, 2700, 4000, 6400]) assert.ok(Math.abs(EB.alsKelvin(EB.kelvin(k)) - k) < 60, String(k));
+    assert.ok(EB.alsKelvin([0, 0, 255]) > 6400 && EB.alsKelvin([255, 0, 0]) < 2050);
+    for (const f of [ROT, [35, 70, 255], [40, 255, 70]] as Array<[number, number, number]>) {
+        const z = EB.ausXy(EB.zuXy(f));
+        assert.ok(
+            f.every((v, i) => Math.abs(v - z[i]) < 6),
+            `${f} ${z}`,
+        );
+    }
+    const ton: [number, number, number] = [0, 0, 0];
+    const v = EB.licht(
+        [ebene('ruhe', ['a'], { farbe: [0, 0, 255], staerke: 1 }), ebene('ruhe', ['a'], { farbe: [255, 0, 0], staerke: 0.5 })],
+        'a',
+        0,
+        0,
+        0,
+        0,
+        undefined,
+        ton,
+    );
+    assert.equal(v, 1);
+    assert.ok(Math.abs(ton[0] - 127.5) < 0.1 && ton[1] === 0 && Math.abs(ton[2] - 127.5) < 0.1, String(ton));
+    for (let i = 0; i < 200; i++) {
+        EB.licht([ebene('farben', ['a'])], 'a', i * 9, 0, i, 0, undefined, ton);
+        assert.ok(ton.every((x) => x >= 0 && x <= 255.01) && Math.max(...ton) > 250 && Math.min(...ton) < 5, String(ton));
+    }
+});
+
+const beiBewegung = (mehr: Partial<Ebene> = {}): Ebene =>
+    ebene('ruhe', ['b'], { wann: 'bewegung', melder: ['7'], nachlauf: 60, staerke: 0.5, ...mehr });
+
+test('Bewegung: Licht an, Nachlauf ab der letzten Bewegung, danach der Stand von davor', async () => {
+    const a = aufbau();
+    a.bridge.aendere('3', { on: false, bri: 40 });
+    a.bridge.melde('7', false);
+    await a.laufe(500);
+    await a.richte([beiBewegung()]);
+    await a.laufe(20_000);
+    assert.equal(a.bridge.befehle.length, 0, 'ohne Bewegung passiert nichts');
+    a.bridge.melde('7', true);
+    const von = a.uhr.ms;
+    while (a.bridge.befehle.length === 0 && a.uhr.ms - von < 5_000) a.uhr.ms += await a.takt.schritt();
+    assert.ok(a.uhr.ms - von <= 1_600, `${a.uhr.ms - von} ms`);
+    assert.deepEqual([a.bridge.befehle[0].id, a.bridge.befehle[0].on, a.bridge.befehle[0].bri], ['3', true, 127]);
+    assert.deepEqual(Object.keys((await a.takt.stand()).aktiv).length, 1);
+    // Das eigene Licht macht hell: das darf sie nicht ausschalten
+    a.bridge.melde('7', true, false);
+    await a.laufe(90_000);
+    assert.equal(a.bridge.lichter.get('3')!.on, true);
+    a.bridge.melde('7', false, false);
+    await a.laufe(50_000);
+    assert.equal(a.bridge.lichter.get('3')!.on, true, 'Nachlauf');
+    await a.laufe(15_000);
+    assert.equal(a.bridge.lichter.get('3')!.on, false);
+    assert.ok(a.bridge.befehle.every((b) => b.id === '3'));
+});
+
+test('Bewegung: bei Helligkeit bleibt es aus, ausser die Ebene will es immer', async () => {
+    for (const dunkel of [true, false]) {
+        const a = aufbau();
+        a.bridge.aendere('3', { on: false });
+        a.bridge.melde('7', true, false);
+        await a.laufe(500);
+        await a.richte([beiBewegung({ dunkel })]);
+        await a.laufe(10_000);
+        assert.equal(a.bridge.lichter.get('3')!.on, !dunkel);
+    }
+});
+
+test('Bewegung: neue Bewegung mitten im Ausgehen merkt sich nicht das eigene Licht als Stand von davor', async () => {
+    for (let versatz = 0; versatz < 1_500; versatz += 120) {
+        const a = aufbau();
+        a.bridge.aendere('3', { on: false });
+        a.bridge.melde('7', true);
+        await a.laufe(500);
+        await a.richte([beiBewegung({ nachlauf: 5 })]);
+        await a.laufe(5_000);
+        a.bridge.melde('7', false);
+        await a.laufe(4_000 + versatz);
+        a.bridge.melde('7', true);
+        await a.laufe(5_000);
+        a.bridge.melde('7', false);
+        await a.laufe(15_000);
+        assert.equal(a.bridge.lichter.get('3')!.on, false, `Versatz ${versatz}`);
+    }
+});
+
+test('Bewegung: von Hand ausgemacht bleibt aus, bis die Bewegung zu Ende ist', async () => {
+    const a = aufbau();
+    a.bridge.aendere('3', { on: false });
+    a.bridge.melde('7', true);
+    await a.laufe(500);
+    await a.richte([beiBewegung()]);
+    await a.laufe(5_000);
+    a.bridge.aendere('3', { on: false });
+    await a.laufe(30_000);
+    assert.equal(a.bridge.lichter.get('3')!.on, false);
+    a.bridge.melde('7', false);
+    await a.laufe(70_000);
+    a.bridge.melde('7', true);
+    await a.laufe(5_000);
+    assert.equal(a.bridge.lichter.get('3')!.on, true);
+});
+
+test('Melder: nur gefragt, wenn jemand auf sie wartet; ein kaputter stoert die Lampen nicht', async () => {
+    const a = aufbau();
+    a.bridge.melde('7', false);
+    await a.laufe(500);
+    await a.richte([ebene('atmen', ['a'], { tempo: 1 })]);
+    await a.laufe(30_000);
+    assert.equal(a.bridge.gelesen, 0);
+    a.bridge.liesMelder = async () => {
+        throw new Error('weg');
+    };
+    const { nr, szene: s, ebenen } = await a.takt.lies();
+    await a.takt.speichere({ nr, szene: s, ebenen: [...ebenen, beiBewegung()] });
+    a.bridge.befehle = [];
+    a.logs.length = 0;
+    await a.laufe(20_000);
+    assert.ok(a.bridge.befehle.length > 30);
+    assert.ok(a.logs.length > 0 && a.logs.length <= 6, String(a.logs.length));
+});
+
+test('Melder: bekommt seinen Platz im passenden Raum; Testen geht nur, wenn die Ebene wartet', async () => {
+    const a = aufbau();
+    a.bridge.aendere('3', { on: false });
+    a.bridge.melde('7', false, false);
+    await a.laufe(500);
+    const e = beiBewegung({ nachlauf: 10 });
+    await a.richte([e], false);
+    assert.equal(await a.takt.probiere(e.id), false);
+    await a.takt.laufen(true);
+    await a.laufe(2_000);
+    const { szene: s } = await a.takt.lies();
+    assert.equal(SZ.raumAn(s, s.melder!['7'].x, s.melder!['7'].y)?.id, 'b');
+    assert.equal(await a.takt.probiere(e.id), true);
+    await a.laufe(2_000);
+    assert.equal(a.bridge.lichter.get('3')!.on, true);
+    await a.laufe(12_000);
+    assert.equal(a.bridge.lichter.get('3')!.on, false);
+});
+
+test('Ebenen von vor der Farbe lassen sich weiter laden', () => {
+    const alt = Object.fromEntries(
+        Object.entries(ebene('ruhe', ['a'])).filter(([k]) => !['farbe', 'nur', 'wann', 'melder', 'nachlauf', 'dunkel'].includes(k)),
+    );
+    const neu = saubereWohnung({ szene: szene(), ebenen: [alt] })!.ebenen[0];
+    assert.deepEqual([neu.wann, neu.nur, neu.farbe, neu.melder], ['immer', 'alle', EB.WARM, []]);
 });
 
 test('Zeitgeber: start laeuft von selbst, schliesse wartet und beendet', async () => {

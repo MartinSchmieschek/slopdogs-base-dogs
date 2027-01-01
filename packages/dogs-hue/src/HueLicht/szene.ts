@@ -35,6 +35,13 @@ export interface LampenPlatz {
     p?: Punkt[];
 }
 
+/** Ort eines Bewegungsmelders. */
+export interface MelderPlatz {
+    x: number;
+    y: number;
+    z: number;
+}
+
 export interface Moebel {
     id: string;
     art: string;
@@ -66,6 +73,8 @@ export interface Szene {
     /** Je Nummer der Bridge. */
     lampen: Record<string, LampenPlatz>;
     moebel: Moebel[];
+    /** Bewegungsmelder je Nummer der Bridge; fehlt in alten Staenden. */
+    melder?: Record<string, MelderPlatz>;
 }
 
 /** Was die Rechnung von einer Lampe der Bridge braucht. */
@@ -478,6 +487,10 @@ export function erzeugeSzene() {
                 z = raumAn(s, L.x, L.y);
             if (z && z.id === id) verschiebe(L, f[0], f[1]);
         });
+        Object.values(n.melder || {}).forEach((m) => {
+            const z = raumAn(s, m.x, m.y);
+            if (z && z.id === id) verschiebe(m, f[0], f[1]);
+        });
         n.moebel.forEach((M) => {
             const z = raumAn(s, M.x, M.y);
             if (z && z.id === id) verschiebe(M, f[0], f[1]);
@@ -631,6 +644,22 @@ export function erzeugeSzene() {
         });
         return neu;
     }
+    // Jeder Melder bekommt einen Platz: im Raum, dessen Name in seinem steckt, sonst im ersten.
+    function ergaenzeMelder(s: Szene, melder: ReadonlyArray<{ readonly id: string; readonly name: string }>): boolean {
+        const alle = (s.melder = s.melder || {});
+        let neu = false;
+        melder.forEach((m) => {
+            if (alle[m.id]) return;
+            neu = true;
+            const n = m.name.toLowerCase(),
+                r =
+                    s.raeume.filter((q) => [q.name].concat(q.hue || []).some((x) => x.length > 2 && n.indexOf(x.toLowerCase()) >= 0))[0] ||
+                    s.raeume[0],
+                p = r ? mitte(r.p) : [0, 0];
+            alle[m.id] = { x: Math.round(p[0]) + 30 * (Object.keys(alle).length % 3), y: Math.round(p[1]) - 30, z: 200 };
+        });
+        return neu;
+    }
     // Startplan ohne Vorlage: je Hue-Raum ein Raum, drei nebeneinander; eingerichtet wird auf der Seite.
     function ausHue(lichter: readonly LampeDerBridge[]): Szene {
         const s: Szene = { raeume: [], lampen: {}, moebel: [] },
@@ -680,6 +709,7 @@ export function erzeugeSzene() {
         eckeDazu,
         alsStreifen,
         ergaenze,
+        ergaenzeMelder,
         ausHue,
     };
 }

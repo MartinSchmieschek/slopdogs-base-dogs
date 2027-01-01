@@ -25,7 +25,7 @@ function Raum3D(cv) {
     var VS =
         '#version 300 es\nprecision highp float;layout(location=0)in vec3 p;layout(location=1)in vec3 n;layout(location=2)in vec3 f;layout(location=3)in vec2 w;uniform mat4 m;uniform vec4 k[64];out vec3 vp;out vec3 vn;out vec3 vf;flat out int vr;flat out vec4 vk;void main(){gl_Position=m*vec4(p,1.);vp=p;vn=n;vf=f;vr=int(w.x);vk=w.y<0.?vec4(0.,0.,0.,-1.):k[int(w.y)];}';
     var FS =
-        '#version 300 es\nprecision highp float;precision highp int;in vec3 vp;in vec3 vn;in vec3 vf;flat in int vr;flat in vec4 vk;uniform vec4 l[32];uniform int r[32];uniform int c;uniform float grund;out vec4 o;void main(){if(vk.w>=0.){o=vec4(vk.rgb,1.);return;}float s=0.;for(int i=0;i<c;i++){if(r[i]!=vr||l[i].w<=0.)continue;vec3 d=l[i].xyz-vp;float q=dot(d,d);s+=l[i].w*(.18+.82*max(dot(normalize(d),vn),0.))/(1.+q/16000.);}vec3 h=vec3(1.,.80,.52)*s*2.1+vec3(.86,.93,1.1)*grund*(.72+.28*vn.y+.12*vn.x);vec3 b=vf*h;o=vec4(pow(1.-exp(-b*1.5),vec3(.85)),1.);}';
+        '#version 300 es\nprecision highp float;precision highp int;in vec3 vp;in vec3 vn;in vec3 vf;flat in int vr;flat in vec4 vk;uniform vec4 l[32];uniform vec3 f[32];uniform int r[32];uniform int c;uniform float grund;out vec4 o;void main(){if(vk.w>=0.){o=vec4(vk.rgb,1.);return;}vec3 s=vec3(0.);for(int i=0;i<c;i++){if(r[i]!=vr||l[i].w<=0.)continue;vec3 d=l[i].xyz-vp;float q=dot(d,d);s+=f[i]*l[i].w*(.18+.82*max(dot(normalize(d),vn),0.))/(1.+q/16000.);}vec3 h=s*2.1+vec3(.86,.93,1.1)*grund*(.72+.28*vn.y+.12*vn.x);vec3 b=vf*h;o=vec4(pow(1.-exp(-b*1.5),vec3(.85)),1.);}';
     var VH =
         '#version 300 es\nprecision highp float;layout(location=0)in vec4 p;layout(location=1)in vec4 f;uniform mat4 m;uniform float h;out vec4 vf;void main(){gl_Position=m*vec4(p.xyz,1.);gl_PointSize=clamp(p.w*h/gl_Position.w,2.,400.);vf=f;}';
     var FH =
@@ -48,7 +48,7 @@ function Raum3D(cv) {
     function start() {
         P = prog(VS, FS);
         Q = prog(VH, FH);
-        ['m', 'k', 'l', 'r', 'c', 'grund'].forEach(function (n) {
+        ['m', 'k', 'l', 'f', 'r', 'c', 'grund'].forEach(function (n) {
             ort[n] = gl.getUniformLocation(P, n);
         });
         ['m', 'h'].forEach(function (n) {
@@ -358,6 +358,13 @@ function Raum3D(cv) {
                 });
             }
         });
+        Object.keys(s.melder || {}).forEach(function (id) {
+            var m = s.melder[id],
+                R = SZ.raumAn(s, m.x, m.y),
+                g = wahl && wahl.typ === 'melder' && wahl.id === id;
+            kasten(m.x, m.y, m.z - 5, 9, 9, 10, 0, GANZ, g ? BLAU : [0.5, 0.75, 0.85], s.raeume.indexOf(R), -1);
+            if (g) kasten(m.x, m.y, 0.5, 16, 16, 1, 45, GANZ, BLAU, s.raeume.indexOf(R), -1);
+        });
         anzahl = d.length / 11;
         gl.bindBuffer(gl.ARRAY_BUFFER, puffer);
         gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(d), gl.DYNAMIC_DRAW);
@@ -425,6 +432,7 @@ function Raum3D(cv) {
         var m = sicht(),
             k = new Float32Array(MAXK * 4),
             l = new Float32Array(MAXL * 4),
+            f = new Float32Array(MAXL * 3),
             r = new Int32Array(MAXL),
             c = 0,
             ha = [];
@@ -432,14 +440,15 @@ function Raum3D(cv) {
             var L = s.lampen[id],
                 x = leuchten[i];
             if (!L || i >= MAXK - 1) return;
-            var v = x.wert;
+            var v = x.wert,
+                t = x.ton;
             k.set(
                 x.steckdose
                     ? x.an
                         ? [0.5, 0.85, 0.55, 1]
                         : [0.42, 0.45, 0.52, 1]
                     : x.da
-                      ? [0.22 + 0.78 * v, 0.2 + 0.72 * v, 0.18 + 0.5 * v, 1]
+                      ? [0.2 + 0.8 * v * t[0], 0.2 + 0.8 * v * t[1], 0.2 + 0.8 * v * t[2], 1]
                       : [0.36, 0.37, 0.42, 1],
                 i * 4,
             );
@@ -449,9 +458,10 @@ function Raum3D(cv) {
                 var R = SZ.raumAn(s, q[0], q[1]);
                 if (R && c < MAXL) {
                     l.set([q[0], L.z, q[1], v / Math.pow(o.length, 0.7)], c * 4);
+                    f.set(t, c * 3);
                     r[c++] = s.raeume.indexOf(R);
                 }
-                ha.push(q[0], L.z, q[1], L.typ === 'streifen' ? 60 : 95, 1, 0.76, 0.42, v * 0.55);
+                ha.push(q[0], L.z, q[1], L.typ === 'streifen' ? 60 : 95, t[0], t[1], t[2], v * 0.55);
             });
         });
         k.set([0.56, 0.72, 1, 1], (MAXK - 1) * 4);
@@ -459,6 +469,7 @@ function Raum3D(cv) {
         gl.uniformMatrix4fv(ort.m, false, m);
         gl.uniform4fv(ort.k, k);
         gl.uniform4fv(ort.l, l);
+        gl.uniform3fv(ort.f, f);
         gl.uniform1iv(ort.r, r);
         gl.uniform1i(ort.c, c);
         gl.uniform1f(ort.grund, grund);
@@ -521,6 +532,15 @@ function Raum3D(cv) {
                     b = { typ: 'lampe', id: id };
                 }
             });
+        });
+        Object.keys(s.melder || {}).forEach(function (id) {
+            var q = s.melder[id],
+                o = schirm(q.x, q.y, q.z),
+                d = Math.hypot(o[0] - px, o[1] - py);
+            if (d < m) {
+                m = d;
+                b = { typ: 'melder', id: id };
+            }
         });
         if (b) return b;
         var S = strahl(px, py),

@@ -3,11 +3,22 @@
  * darum sind Kennungen und Arten streng und Zahlen immer Zahlen. Ungueltiges liefert `null`.
  */
 
-import { erzeugeEbenen, type Ebene, type EbenenArt } from './ebenen';
-import { erzeugeSzene, type Farbe, type LampenPlatz, type LampenTyp, type Moebel, type Punkt, type Raum, type Szene } from './szene';
+import { erzeugeEbenen, type Ebene, type EbenenArt, type Ton } from './ebenen';
+import {
+    erzeugeSzene,
+    type Farbe,
+    type LampenPlatz,
+    type LampenTyp,
+    type MelderPlatz,
+    type Moebel,
+    type Punkt,
+    type Raum,
+    type Szene,
+} from './szene';
 
 const ID_RX = /^[A-Za-z0-9_-]{1,40}$/;
-const ARTEN = erzeugeEbenen().ARTEN;
+const EB = erzeugeEbenen();
+const ARTEN = EB.ARTEN;
 const FORMEN = erzeugeSzene().FORM;
 const WEIT = 20_000;
 
@@ -48,9 +59,12 @@ function punkte(v: unknown, mindestens: number): Punkt[] {
     });
 }
 
+function farbe(v: unknown): Farbe {
+    return liste(v, 3, 3).map((x) => Math.round(zahl(x, 0, 255))) as Farbe;
+}
+
 function raum(v: unknown): Raum {
     const r = objekt(v);
-    const f = liste(r.f, 3, 3).map((x) => Math.round(zahl(x, 0, 255))) as Farbe;
     return {
         id: kennung(r.id),
         name: text(r.name, 30) || 'Raum',
@@ -58,7 +72,7 @@ function raum(v: unknown): Raum {
             .map((n) => text(n, 64))
             .filter(Boolean),
         h: zahl(r.h, 100, 1000),
-        f,
+        f: farbe(r.f),
         p: punkte(r.p, 3),
     };
 }
@@ -73,6 +87,11 @@ function platz(v: unknown): LampenPlatz {
         typ,
         ...(L.p !== undefined || typ === 'streifen' ? { p: punkte(L.p, 2) } : {}),
     };
+}
+
+function melderPlatz(v: unknown): MelderPlatz {
+    const m = objekt(v);
+    return { x: ort(m.x), y: ort(m.y), z: zahl(m.z, 0, 1000) };
 }
 
 function moebelstueck(v: unknown): Moebel {
@@ -94,6 +113,8 @@ function moebelstueck(v: unknown): Moebel {
 function ebene(v: unknown, raeume: ReadonlySet<string>): Ebene {
     const e = objekt(v);
     if (!hat(ARTEN, e.art)) throw new Ungueltig();
+    // Ebenen von vor der Farbe und den Meldern: was fehlt, kommt aus der Vorlage.
+    const fehlt = EB.neu(e.art as EbenenArt, [], 0);
     return {
         id: kennung(e.id),
         art: e.art as EbenenArt,
@@ -106,6 +127,12 @@ function ebene(v: unknown, raeume: ReadonlySet<string>): Ebene {
         y: ort(e.y),
         seit: zahl(e.seit, -1e10, 1e10),
         raeume: [...new Set(liste(e.raeume, 0, 100).filter((r): r is string => typeof r === 'string' && raeume.has(r)))],
+        farbe: e.farbe === undefined ? fehlt.farbe : (farbe(e.farbe) as Ton),
+        nur: e.nur === 'farbe' || e.nur === 'weiss' ? e.nur : 'alle',
+        wann: e.wann === 'bewegung' ? 'bewegung' : 'immer',
+        melder: [...new Set(liste(e.melder ?? [], 0, 50).map(kennung))],
+        nachlauf: zahl(e.nachlauf ?? fehlt.nachlauf, 5, 3600),
+        dunkel: e.dunkel !== false,
     };
 }
 
@@ -128,10 +155,12 @@ export function saubereWohnung(roh: unknown): WohnungInhalt | null {
         const plaetze = Object.entries(objekt(s.lampen));
         if (plaetze.length > 200) return null;
         for (const [id, L] of plaetze) lampen[kennung(id)] = platz(L);
+        const melder: Record<string, MelderPlatz> = {};
+        for (const [id, m] of Object.entries(objekt(s.melder ?? {})).slice(0, 50)) melder[kennung(id)] = melderPlatz(m);
         const moebel = eindeutig(liste(s.moebel, 0, 300).map(moebelstueck));
         const ids = new Set(raeume.map((r) => r.id));
         return {
-            szene: { raeume, lampen, moebel },
+            szene: { raeume, lampen, moebel, melder },
             ebenen: eindeutig(liste(d.ebenen ?? [], 0, 40).map((e) => ebene(e, ids))),
         };
     } catch (err) {

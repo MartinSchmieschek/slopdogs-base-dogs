@@ -26,6 +26,8 @@ var szene = { raeume: [], lampen: {}, moebel: [] },
     menue = '',
     lampen = [],
     an = false,
+    melder = [],
+    aktiv = {},
     zeit = 0,
     davor = 0,
     alter = null,
@@ -96,6 +98,29 @@ function ids() {
             return szene.lampen[i];
         });
 }
+function waechter(id) {
+    return melder.filter(function (m) {
+        return m.id === id;
+    })[0];
+}
+function laufende() {
+    return an ? EB.laufende(ebenen, aktiv) : ebenen;
+}
+// Farbe zum Anzeigen: volle Helligkeit, etwas weicher als das reine Licht; 0..1
+function hell(f) {
+    var m = Math.max(f[0], f[1], f[2], 1);
+    return [0.2 + (0.8 * f[0]) / m, 0.2 + (0.8 * f[1]) / m, 0.2 + (0.8 * f[2]) / m];
+}
+function rgb(f) {
+    return (
+        'rgb(' +
+        hell(f).map(function (v) {
+            return Math.round(v * 255);
+        }) +
+        ')'
+    );
+}
+var ART = { color: 'Farblampe', ambiance: 'Weiß, warm bis kalt', white: 'Weiß, nur Helligkeit', plug: 'Steckdose' };
 function X(x) {
     return ox + x * k;
 }
@@ -172,6 +197,7 @@ function holeWohnung() {
         .then(function (j) {
             nimm(j);
             SZ.ergaenze(szene, lampen);
+            SZ.ergaenzeMelder(szene, melder);
             geladen = true;
             geaendert();
             alles();
@@ -199,7 +225,8 @@ function schalte(pfad, daten) {
 }
 
 // ---- Lampenstand, kommt fertig gerechnet vom Takt
-var liest = false;
+var liest = false,
+    griffUnten = 0;
 function lies() {
     if (document.hidden || liest) return;
     liest = true;
@@ -220,14 +247,25 @@ function lies() {
                 if (!v || v.reachable !== l.reachable || v.hand !== l.hand) wechsel = true;
                 return l;
             });
+            var w = function (m, a) {
+                return JSON.stringify([
+                    Object.keys(a),
+                    m.map(function (x) {
+                        return [x.id, x.bewegung, x.reachable, x.dunkel];
+                    }),
+                ]);
+            };
+            if (w(j.melder, j.aktiv) !== w(melder, aktiv)) wechsel = true;
+            melder = j.melder;
+            aktiv = j.aktiv;
             fehl = j.fehler ? 'Die Hue-Bridge antwortet nicht' : '';
             if (!geladen) return holeWohnung();
-            if (SZ.ergaenze(szene, lampen)) {
+            if (SZ.ergaenze(szene, lampen) | SZ.ergaenzeMelder(szene, melder)) {
                 geaendert();
                 alles();
             }
             if ((j.nr !== nr || j.an !== an) && !offenSpeichern && !speichert && !griff) return holeWohnung();
-            if (wechsel && (menue === 'stand' || (wahl && wahl.typ === 'lampe'))) unten();
+            if (wechsel && Date.now() - griffUnten > 3000 && (document.activeElement || {}).id !== 'eigen' && (menue === 'stand' || (wahl ? wahl.typ !== 'raum' : modus === 'licht' && !menue))) unten();
         })
         .catch(function (x) {
             fehl = x.name === 'TypeError' ? 'Der Server antwortet nicht' : x.message;
@@ -243,6 +281,13 @@ function ist(l) {
     if (!l.reachable) return 0;
     if (l.ziel == null) return l.von;
     return l.von + (l.ziel - l.von) * Math.max(0, Math.min(1, (zeit - l.start) / l.dauer));
+}
+
+function farbeIst(l) {
+    var q = l.ziel == null ? 1 : Math.max(0, Math.min(1, (zeit - l.start) / l.dauer));
+    return l.farbe.map(function (v, i) {
+        return l.vonFarbe[i] + (v - l.vonFarbe[i]) * q;
+    });
 }
 
 // ---- Plan
@@ -433,7 +478,9 @@ function griffe() {
     }
     return h;
 }
+var feldTon = [0, 0, 0];
 function maleFeld() {
+    var laufen = laufende();
     if (modus === 'bau') {
         for (var n = 0; n < raster.length; n++) {
             var r = raster[n],
@@ -455,12 +502,12 @@ function maleFeld() {
                 pix.data[o + 3] = 0;
                 continue;
             }
-            var v = EB.licht(ebenen, r.id, gr[0] + (n % RW) * 10 + 5, gr[1] + Math.floor(n / RW) * 10 + 5, zeit, 120, gr),
+            var v = EB.licht(laufen, r.id, gr[0] + (n % RW) * 10 + 5, gr[1] + Math.floor(n / RW) * 10 + 5, zeit, 120, gr, feldTon),
                 h = v == null ? 0 : v,
                 g = 0.2 + 0.25 * h;
-            pix.data[o] = r.f[0] * g + 183 * h;
-            pix.data[o + 1] = r.f[1] * g + 119 * h;
-            pix.data[o + 2] = r.f[2] * g + 41 * h;
+            pix.data[o] = r.f[0] * g + feldTon[0] * 0.72 * h;
+            pix.data[o + 1] = r.f[1] * g + feldTon[1] * 0.72 * h;
+            pix.data[o + 2] = r.f[2] * g + feldTon[2] * 0.72 * h;
             pix.data[o + 3] = 255;
         }
     kx.putImageData(pix, 0, 0);
@@ -544,7 +591,9 @@ function maleLampen() {
                 d +
                 '" stroke="#12151b" stroke-width="7"/><path d="' +
                 d +
-                '" stroke="#ffe2a0" stroke-width="5" opacity="' +
+                '" stroke="' +
+                rgb(farbeIst(l)) +
+                '" stroke-width="5" opacity="' +
                 v.toFixed(2) +
                 '"/></g>';
             if (!l.reachable) {
@@ -566,8 +615,57 @@ function maleLampen() {
             (g ? 3 : 2) +
             '"/>' +
             (l.reachable
-                ? '<circle cx="' + x + '" cy="' + y + '" r="' + (R - 3) + '" fill="#ffe2a0" opacity="' + v.toFixed(2) + '"/>'
+                ? '<circle cx="' + x + '" cy="' + y + '" r="' + (R - 3) + '" fill="' + rgb(farbeIst(l)) + '" opacity="' + v.toFixed(2) + '"/>'
                 : kreuz);
+        if (modus === 'bau' && l.kind === 'color')
+            ['#ff6b5e', '#5fd47a', '#6d8cff'].forEach(function (f, i) {
+                h +=
+                    '<path d="M0 ' +
+                    -(R + 3.5) +
+                    'A' +
+                    (R + 3.5) +
+                    ' ' +
+                    (R + 3.5) +
+                    ' 0 0 1 ' +
+                    (R + 3.5) * 0.87 +
+                    ' ' +
+                    (R + 3.5) * 0.5 +
+                    '" transform="translate(' +
+                    x +
+                    ' ' +
+                    y +
+                    ') rotate(' +
+                    i * 120 +
+                    ')" fill="none" stroke="' +
+                    f +
+                    '" stroke-width="3"/>';
+            });
+    });
+    melder.forEach(function (m) {
+        var q = szene.melder && szene.melder[m.id];
+        if (!q) return;
+        var x = X(q.x).toFixed(1),
+            y = Y(q.y).toFixed(1),
+            g = wahl && wahl.typ === 'melder' && wahl.id === m.id,
+            f = !m.reachable ? '#8b8f9a' : m.bewegung ? '#8ff0a8' : '#7fd1ff';
+        h +=
+            '<g transform="translate(' +
+            x +
+            ' ' +
+            y +
+            ')" fill="none" stroke="' +
+            f +
+            '"><circle r="' +
+            R * 0.8 +
+            '" fill="#12151b" stroke="' +
+            (g ? '#8fb8ff' : f) +
+            '" stroke-width="' +
+            (g ? 3 : 2) +
+            '"/><circle r="2.2" fill="' +
+            f +
+            '" stroke="none"/>' +
+            (m.bewegung ? '<circle r="' + (R + (zeit % 1.5) * 14) + '" stroke-width="2" opacity="' + (1 - (zeit % 1.5) / 1.5) + '"/>' : '') +
+            '</g>';
     });
     var e = modus === 'licht' && ebene(),
         A = e && EB.ARTEN[e.art];
@@ -628,7 +726,7 @@ function kopf() {
         },
         laut = fehl || hinweis;
     $('stand').innerHTML =
-        (an ? 'Ebenen laufen' : 'Ebenen angehalten') +
+        (!an ? 'Ebenen angehalten' : ebenen.length && !laufende().length ? 'Wartet auf Bewegung' : 'Ebenen laufen') +
         '<small' +
         (laut || ab.length ? ' class="warn"' : '') +
         '>' +
@@ -689,9 +787,156 @@ function seit(t) {
     if (!t) return 'ohne Strom';
     return 'ohne Strom seit ' + new Date(t).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
 }
+function uhr(t) {
+    return new Date(t).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+}
+function melderText(m) {
+    return (
+        (!m.reachable
+            ? 'nicht erreichbar'
+            : m.bewegung
+              ? 'sieht gerade Bewegung'
+              : m.zuletzt
+                ? 'zuletzt Bewegung um ' + uhr(m.zuletzt)
+                : 'keine Bewegung') +
+        (m.dunkel == null ? '' : m.dunkel ? ', dunkel' : ', hell') +
+        (m.akku == null ? '' : ', Batterie ' + m.akku + ' %')
+    );
+}
+// Die Stufen des Reglers fuer den Nachlauf, in Sekunden
+var NACH = [10, 30, 60, 120, 180, 300, 600, 900, 1800, 3600];
+function nachText(i) {
+    var s = NACH[i];
+    return s < 60 ? s + ' s' : s < 3600 ? s / 60 + ' min' : '1 h';
+}
+function nachStufe(s) {
+    var b = 0;
+    NACH.forEach(function (v, i) {
+        if (Math.abs(v - s) < Math.abs(NACH[b] - s)) b = i;
+    });
+    return b;
+}
+var TOENE = [
+    ['Kerzenlicht', EB.kelvin(2200)],
+    ['Warmweiß', EB.kelvin(2700)],
+    ['Neutralweiß', EB.kelvin(4000)],
+    ['Kaltweiß', EB.kelvin(6500)],
+    ['Rot', [255, 30, 15]],
+    ['Orange', [255, 110, 15]],
+    ['Gelb', [255, 210, 40]],
+    ['Grün', [40, 255, 70]],
+    ['Türkis', [0, 230, 210]],
+    ['Blau', [35, 70, 255]],
+    ['Violett', [150, 40, 255]],
+    ['Rosa', [255, 60, 150]],
+];
+function wahlReihe(name, feld, jetzt, werte) {
+    return (
+        '<div class="zeile"><span>' +
+        name +
+        '</span><div class="seg" role="group" aria-label="' +
+        name +
+        '">' +
+        werte
+            .map(function (w) {
+                return '<button data-' + feld + '="' + w[0] + '" aria-pressed="' + (w[0] === jetzt) + '">' + w[1] + '</button>';
+            })
+            .join('') +
+        '</div></div>'
+    );
+}
+function hex(f) {
+    return (
+        '#' +
+        f
+            .map(function (v) {
+                return ('0' + Math.round(v).toString(16)).slice(-2);
+            })
+            .join('')
+    );
+}
+function feldFarbe(e) {
+    var A = EB.ARTEN[e.art],
+        bunt = lampen.filter(function (l) {
+            return l.kind === 'color';
+        }).length,
+        weiss = lampen.filter(function (l) {
+            return l.kind === 'ambiance' || l.kind === 'white';
+        }).length,
+        eigen = true,
+        h = '';
+    if (!A.bunt && !A.dunkel) {
+        h = TOENE.map(function (t) {
+            var g = String(t[1]) === String(e.farbe);
+            if (g) eigen = false;
+            return (
+                '<button data-farbe="' +
+                t[1] +
+                '" aria-label="' +
+                t[0] +
+                '" title="' +
+                t[0] +
+                '" aria-pressed="' +
+                g +
+                '"><svg viewBox="0 0 30 30"><circle cx="15" cy="15" r="13" fill="' +
+                rgb(t[1]) +
+                '"/></svg></button>'
+            );
+        }).join('');
+        h =
+            '<div class="zeile oben"><span>Farbe</span><div class="farben">' +
+            h +
+            '<label class="' +
+            (eigen ? 'an' : '') +
+            '" title="Eigene Farbe"><input type="color" id="eigen" aria-label="Eigene Farbe" value="' +
+            hex(e.farbe) +
+            '"></label></div></div>';
+    }
+    if ((bunt && weiss) || e.nur !== 'alle')
+        h += wahlReihe('Lampen', 'nur', e.nur, [
+            ['alle', 'Alle'],
+            ['farbe', 'Farbige'],
+            ['weiss', 'Weiße'],
+        ]);
+    return h;
+}
+function feldWann(e) {
+    var h = wahlReihe('Leuchtet', 'wann', e.wann, [
+        ['immer', 'Immer'],
+        ['bewegung', 'Bei Bewegung'],
+    ]);
+    if (e.wann !== 'bewegung') return h;
+    if (!melder.length) return h + '<p class="wort">Deine Hue-Bridge kennt noch keinen Bewegungsmelder.</p>';
+    return (
+        h +
+        '<div class="zeile oben"><span>Melder</span><div class="chips">' +
+        melder
+            .map(function (m) {
+                return (
+                    '<button data-melder="' + rein(m.id) + '" aria-pressed="' + (e.melder.indexOf(m.id) >= 0) + '">' + rein(m.name) + '</button>'
+                );
+            })
+            .join('') +
+        '</div></div>' +
+        regler('nachlauf', 'Danach', nachStufe(e.nachlauf), 0, NACH.length - 1, 1, nachText) +
+        '<div class="zeile"><span class="breit">Nur wenn es dunkel ist</span>' +
+        schalter('dunkel', e.dunkel, 'Nur wenn es dunkel ist') +
+        '</div><div class="zeile"><span class="breit">' +
+        (!e.melder.length
+            ? 'Wähle einen Melder.'
+            : !an
+              ? 'Wartet erst nach „Starten“.'
+              : aktiv[e.id] !== undefined
+                ? 'Leuchtet gerade.'
+                : 'Wartet auf Bewegung.') +
+        '</span><button id="testen"' +
+        (an && e.an ? '' : ' disabled') +
+        '>Testen</button></div>'
+    );
+}
 function feldStand() {
     return (
-        '<div class="titel"><div><b>Lampen und Steckdosen</b><small>Ohne Strom heißt: Die Bridge erreicht sie nicht, meist ist der Wandschalter aus. Sobald der Strom wieder da ist, passt sich die Lampe an.</small></div><button data-zu="1">Fertig</button></div><ul class="liste">' +
+        '<div class="titel"><div><b>Lampen, Steckdosen und Melder</b><small>Ohne Strom heißt: Die Bridge erreicht sie nicht, meist ist der Wandschalter aus. Sobald der Strom wieder da ist, passt sich die Lampe an.</small></div><button data-zu="1">Fertig</button></div><ul class="liste">' +
         lampen
             .slice()
             .sort(function (a, b) {
@@ -705,7 +950,16 @@ function feldStand() {
                     rein(l.name.trim()) +
                     '<small>' +
                     (!l.reachable ? seit(l.weg) : l.hand ? 'selbst ausgeschaltet, bleibt aus' : 'hat Strom') +
+                    ', ' +
+                    ART[l.kind] +
                     '</small></span></li>'
+                );
+            })
+            .join('') +
+        melder
+            .map(function (m) {
+                return (
+                    '<li class="' + (m.reachable ? '' : 'ab') + '"><span>' + rein(m.name) + '<small>' + melderText(m) + '</small></span></li>'
                 );
             })
             .join('') +
@@ -788,7 +1042,9 @@ function feldLicht() {
             .map(function (q) {
                 return regler(q, { staerke: 'Stärke', tempo: 'Tempo', groesse: 'Größe' }[q], Math.round(e[q] * 100), 0, 100, 1, prozent);
             })
-            .join('')
+            .join('') +
+        feldFarbe(e) +
+        feldWann(e)
     );
 }
 function feldBau() {
@@ -818,6 +1074,7 @@ function feldBau() {
             '<div class="titel"><div><b>' +
             rein(l ? l.name.trim() : 'Lampe') +
             '</b><small>' +
+            (l && L.typ !== 'steckdose' ? ART[l.kind] + '. ' : '') +
             (L.typ === 'streifen' ? 'Ziehen: verschieben. Im Plan die blauen Punkte ziehen: Verlauf.' : 'Ziehen: verschieben.') +
             '</small></div></div>';
         if (L.typ !== 'steckdose')
@@ -835,6 +1092,16 @@ function feldBau() {
                 '</div>';
         return h + regler('z', 'Höhe', L.z, 0, r ? r.h : 250, 5, meter);
     }
+    if (w && w.typ === 'melder' && ding(w) && waechter(w.id))
+        return (
+            h +
+            '<div class="titel"><div><b>' +
+            rein(waechter(w.id).name) +
+            '</b><small>Bewegungsmelder, ' +
+            melderText(waechter(w.id)) +
+            '. Ziehen: verschieben. Was er auslöst, stellst du bei der Ebene ein.</small></div></div>' +
+            regler('z', 'Höhe', ding(w).z, 0, 300, 5, meter)
+        );
     if (w && w.typ === 'moebel' && moebel(w.id)) {
         var M = moebel(w.id),
             F = SZ.FORM[M.art];
@@ -979,6 +1246,34 @@ $('unten').addEventListener('click', function (ev) {
         e.an = !e.an;
         e.seit = zeit;
         merke();
+    } else if (d.farbe || d.nur || d.wann || d.melder || b.id === 'dunkel') {
+        e = ebene();
+        if (d.farbe) e.farbe = d.farbe.split(',').map(Number);
+        else if (d.nur) e.nur = d.nur;
+        else if (b.id === 'dunkel') e.dunkel = !e.dunkel;
+        else if (d.melder) {
+            var mi = e.melder.indexOf(d.melder);
+            if (mi < 0) e.melder.push(d.melder);
+            else e.melder.splice(mi, 1);
+        } else {
+            e.wann = d.wann;
+            if (d.wann === 'bewegung' && !e.melder.length) {
+                // Vorschlag: die Melder in den Raeumen der Ebene, sonst alle
+                var da = melder.filter(function (x) {
+                    var q = szene.melder[x.id],
+                        r = q && SZ.raumAn(szene, q.x, q.y);
+                    return r && e.raeume.indexOf(r.id) >= 0;
+                });
+                e.melder = (da.length ? da : melder).map(function (x) {
+                    return x.id;
+                });
+            }
+        }
+        merke();
+    } else if (b.id === 'testen') {
+        b.disabled = true;
+        schalte('/bewegung', { ebene: eb }).then(unten);
+        return;
     } else if (b.id === 'steck') {
         b.disabled = true;
         schalte('/schalten', { id: w.id, on: !steckAn(w.id) }).then(unten);
@@ -987,6 +1282,7 @@ $('unten').addEventListener('click', function (ev) {
         szene = JSON.parse(zurueck.pop());
         wahl = null;
         SZ.ergaenze(szene, lampen);
+        SZ.ergaenzeMelder(szene, melder);
         ebenen.forEach(raeumeAuf);
         return fertig();
     } else if (b.id === 'raumneu') {
@@ -1097,13 +1393,22 @@ $('unten').addEventListener('input', function (ev) {
         merke();
         return;
     }
+    if (t.id === 'eigen') {
+        griffUnten = Date.now();
+        ebene().farbe = [1, 3, 5].map(function (i) {
+            return parseInt(t.value.slice(i, i + 2), 16);
+        });
+        merke();
+        return;
+    }
     if (!q) return;
+    griffUnten = Date.now();
     var v = +t.value;
     if (modus === 'licht') {
         var e = ebene();
-        e[q] = v / 100;
+        e[q] = q === 'nachlauf' ? NACH[v] : v / 100;
         if (q === 'tempo') e.seit = zeit;
-        t.nextElementSibling.textContent = prozent(v);
+        t.nextElementSibling.textContent = q === 'nachlauf' ? nachText(v) : prozent(v);
         merke();
         return;
     }
@@ -1112,7 +1417,7 @@ $('unten').addEventListener('input', function (ev) {
         reglerVor = q;
         $('rueck').disabled = false;
     }
-    var o = wahl.typ === 'lampe' ? szene.lampen[wahl.id] : wahl.typ === 'moebel' ? moebel(wahl.id) : raum(wahl.id);
+    var o = ding(wahl) || raum(wahl.id);
     o[q] = v;
     if (wahl.typ === 'moebel' && SZ.FORM[o.art].wand && q === 'b') SZ.moebelSetzen(szene, o, o.x, o.y);
     t.nextElementSibling.textContent = q === 'w' ? grad(v) : meter(v);
@@ -1120,8 +1425,10 @@ $('unten').addEventListener('input', function (ev) {
     zeichne();
     merke();
 });
-$('unten').addEventListener('change', function () {
+$('unten').addEventListener('change', function (ev) {
     reglerVor = null;
+    griffUnten = 0;
+    if (ev.target.id === 'eigen') unten();
 });
 
 // ---- Antippen und Ziehen, im Plan und in 3D
@@ -1183,6 +1490,14 @@ function trifftPlan(px, py) {
             }
         }
     });
+    if (modus === 'bau')
+        melder.forEach(function (x) {
+            var a = szene.melder && szene.melder[x.id];
+            if (a && d(a.x, a.y) < m) {
+                m = d(a.x, a.y);
+                b = { typ: 'melder', id: x.id };
+            }
+        });
     if (b) return b;
     m = 1e9;
     szene.moebel.forEach(function (M) {
@@ -1200,7 +1515,7 @@ function stelle(ev) {
     return [ev.clientX - b.left, ev.clientY - b.top];
 }
 function ding(t) {
-    return t.typ === 'lampe' ? szene.lampen[t.id] : t.typ === 'moebel' ? moebel(t.id) : null;
+    return t.typ === 'lampe' ? szene.lampen[t.id] : t.typ === 'moebel' ? moebel(t.id) : t.typ === 'melder' ? (szene.melder || {})[t.id] : null;
 }
 plan.addEventListener('pointerdown', function (ev) {
     if (ev.button) return;
@@ -1221,7 +1536,7 @@ plan.addEventListener('pointerdown', function (ev) {
         ansicht === 'raum' &&
         modus === 'licht' &&
         t &&
-        (t.typ === 'moebel' || (t.typ === 'lampe' && szene.lampen[t.id].typ !== 'steckdose'))
+        (t.typ === 'moebel' || t.typ === 'melder' || (t.typ === 'lampe' && szene.lampen[t.id].typ !== 'steckdose'))
     ) {
         var q = drei.aufEbene(s[0], s[1], 0),
             r = q && SZ.raumAn(szene, q[0], q[1]);
@@ -1282,7 +1597,7 @@ function beginn() {
         griff.art = ansicht === 'raum' ? 'dreh' : 'ebene';
         return;
     }
-    if (t && (t.typ === 'lampe' || t.typ === 'moebel')) {
+    if (t && ding(t)) {
         griff.art = 'ding';
         wahl = t;
     } else if (t && (t.typ === 'ecke' || t.typ === 'wand' || t.typ === 'punkt')) griff.art = t.typ;
@@ -1351,8 +1666,8 @@ function zieh(s) {
             });
             L.p[griff.t.i] = c;
             mitteLampe(L);
-        } else if (w.typ === 'lampe') {
-            L = n.lampen[w.id];
+        } else if (w.typ === 'lampe' || w.typ === 'melder') {
+            L = w.typ === 'lampe' ? n.lampen[w.id] : n.melder[w.id];
             var x = Math.max(gr[0], Math.min(gr[2], L.x + dx)),
                 y = Math.max(gr[1], Math.min(gr[3], L.y + dy));
             SZ.verschiebe(L, Math.round(x / 5) * 5 - L.x, Math.round(y / 5) * 5 - L.y);
@@ -1444,7 +1759,7 @@ plan.addEventListener('keydown', function (ev) {
         ev.preventDefault();
         halte();
         var o = ding(wahl);
-        if (wahl.typ === 'lampe') SZ.verschiebe(o, a[0], a[1]);
+        if (wahl.typ !== 'moebel') SZ.verschiebe(o, a[0], a[1]);
         else if (!SZ.FORM[o.art].wand) {
             o.x += a[0];
             o.y += a[1];
@@ -1457,7 +1772,7 @@ function leuchten() {
     return ids().map(function (id) {
         var l = hue(id),
             p = szene.lampen[id];
-        return { wert: ist(l), da: l.reachable, steckdose: p.typ === 'steckdose', an: l.reachable && steckAn(id) };
+        return { wert: ist(l), ton: hell(farbeIst(l)), da: l.reachable, steckdose: p.typ === 'steckdose', an: l.reachable && steckAn(id) };
     });
 }
 function bild(jetzt) {

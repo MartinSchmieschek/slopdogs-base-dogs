@@ -13,6 +13,7 @@
  *   POST /api/hue/lauf       { an }      Ebenen starten oder anhalten
  *   POST /api/hue/aus                    alle Lampen aus, Ebenen halten an
  *   POST /api/hue/schalten   { id, on }  nur Steckdosen
+ *   POST /api/hue/bewegung   { ebene }   wie Bewegung am Melder dieser Ebene, zum Ausprobieren
  *
  * Alle Routen brauchen die Browser-Sitzung (oder den lokalen Modus); fremde Seiten weist der Server ab.
  */
@@ -57,6 +58,11 @@ export function hueRouten(takt: HueTakt): HuePluginRoute[] {
             return typeof an === 'boolean' ? gespeichert(await takt.laufen(an)) : fehler(400, 'form');
         }),
         route('POST', '/aus', async () => gespeichert(await takt.allesAus())),
+        route('POST', '/bewegung', async (a) => {
+            const id = feld(a, 'ebene');
+            if (typeof id !== 'string') return fehler(400, 'form');
+            return (await takt.probiere(id)) ? { status: 200, json: { ok: true } } : fehler(409, 'laeuft_nicht');
+        }),
         route('POST', '/schalten', async (a) => {
             const id = feld(a, 'id');
             const on = feld(a, 'on');
