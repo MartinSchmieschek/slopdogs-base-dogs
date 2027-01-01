@@ -274,6 +274,46 @@ test('alles aus: alle Lampen aus, Steckdose bleibt, nichts geht wieder an', asyn
     );
 });
 
+test('angehalten, waehrend eine Lampe ohne Strom war: am Wandschalter eingeschaltet bleibt sie an', async () => {
+    const a = aufbau();
+    a.bridge.aendere('1', { on: false, bri: 30 });
+    await a.laufe(500);
+    await a.richte([ebene('ruhe', ['a'])]);
+    await a.laufe(3_000);
+    a.bridge.aendere('1', { reachable: false });
+    await a.laufe(3_000);
+    await a.takt.laufen(false);
+    await a.laufe(15_000);
+    a.bridge.aendere('1', { reachable: true, on: true, bri: 254 });
+    await a.laufe(30_000);
+    assert.equal(a.bridge.lichter.get('1')!.on, true);
+});
+
+test('alles aus: ein abgelehnter Befehl wird wiederholt, aber nicht endlos', async () => {
+    const a = aufbau();
+    await a.laufe(500);
+    await a.richte([], false);
+    const setze = a.bridge.setze.bind(a.bridge);
+    let fehler = 0;
+    a.bridge.setze = async (id, z) => {
+        if (id === '1' && fehler++ === 0) throw new Error('voll');
+        return setze(id, z);
+    };
+    await a.takt.allesAus();
+    await a.laufe(5_000);
+    assert.equal(a.bridge.lichter.get('1')!.on, false);
+    a.bridge.aendere('1', { on: true });
+    a.bridge.setze = async () => {
+        fehler++;
+        throw new Error('voll');
+    };
+    fehler = 0;
+    await a.laufe(11_000);
+    await a.takt.allesAus();
+    await a.laufe(60_000);
+    assert.equal(fehler, 9, 'drei Lampen, je drei Versuche');
+});
+
 test('Steckdose: nur sie laesst sich einzeln schalten, ohne Strom gar nicht', async () => {
     const a = aufbau();
     await a.laufe(500);

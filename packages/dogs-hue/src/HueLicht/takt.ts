@@ -49,6 +49,8 @@ interface Wunsch {
     id: string;
     on: boolean;
     bri?: number | null;
+    /** Schon so oft gescheitert. */
+    versuche?: number;
 }
 
 /** Eine Lampe im Takt; Zeiten in Sekunden des Takts, `weg` und `zurueck` in ms. */
@@ -259,6 +261,9 @@ export class HueTakt {
             l.zurueck = jetzt;
             l.weg = null;
             this.hand(l.id, false);
+            const vorher = this.merk.get(l.id)?.vorher;
+            // Auch beim Anhalten darf sie dann nicht auf das alte Aus zurueckfallen.
+            if (vorher && !vorher.on) this.setzeMerk(l.id, { vorher: { ...vorher, on: true } });
             return l;
         }
         if (l.on) this.hand(l.id, false);
@@ -384,7 +389,13 @@ export class HueTakt {
         const l = this.lampen.get(wunsch.id);
         if (!l?.reachable) return;
         const bri = wunsch.on && typeof wunsch.bri === 'number' ? { bri: wunsch.bri } : {};
-        if (await this.setze(l, { on: wunsch.on, ...bri }, jetzt)) l.on = wunsch.on;
+        if (await this.setze(l, { on: wunsch.on, ...bri }, jetzt)) {
+            l.on = wunsch.on;
+            return;
+        }
+        const versuche = (wunsch.versuche ?? 0) + 1;
+        const ueberholt = this.wuensche.some((w) => w.id === wunsch.id);
+        if (versuche < 3 && !ueberholt) this.wuensche.push({ ...wunsch, versuche });
     }
 
     private async setze(l: TaktLampe, zustand: HueZustand, jetzt: number): Promise<boolean> {
