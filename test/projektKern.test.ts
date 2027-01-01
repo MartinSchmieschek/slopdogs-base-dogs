@@ -246,3 +246,34 @@ test('Umzug: zwei Prozesse zugleich — was der schnellere schon geaendert oder 
     assert.deepEqual(await titel(schnell), ['Drei', 'Umbenannt']);
     assert.deepEqual(await titel(langsam), ['Drei', 'Umbenannt']);
 });
+
+test('Umzug: Abbruch gleich nach dem Uebernehmen — das Projekt gilt als umgezogen, geloescht bleibt geloescht', async () => {
+    const speicher = new RamSpeicher();
+    const tabellen = new Tabellen([alt('aaaaaaaaaaaa', 'Eins'), alt('bbbbbbbbbbbb', 'Zwei')]);
+    // Der Prozess stirbt, ehe der ganze Umzug als fertig gilt.
+    tabellen.kaputt.add('bbbbbbbbbbbb');
+    const starten = () => starte({ transaktionsSpeicher: () => speicher, kennels: new Kennels(), altbestand: tabellen }).instanz;
+    assert.deepEqual(await titel(starten()), ['Eins']);
+    assert.equal(await speicher.get('umzug:aaaaaaaaaaaa'), true);
+    assert.equal((await speicher.get('umzug:bbbbbbbbbbbb')) ?? null, null, 'der naechste Start muss nicht warten');
+});
+
+test('Umzug: wer seine Reservierung verloren hat, schreibt nichts mehr', async () => {
+    const speicher = new RamSpeicher();
+    let uhr = 1000;
+    const store = new PluginProjektStore(speicher, () => uhr);
+    const pid = 'aaaaaaaaaaaa';
+    const abzug = () => alt(pid, 'Alt') as never;
+    assert.equal(await store.reserviere(pid, 'a', 100), 'meins');
+    assert.equal(await store.reserviere(pid, 'b', 100), 'besetzt');
+    uhr += 100;
+    assert.equal(await store.reserviere(pid, 'b', 100), 'meins');
+    assert.equal(await store.uebernehme(pid, abzug(), 'a', 100), false);
+    await store.gibFrei(pid, 'a');
+    assert.equal(await store.kopf(pid), null);
+    assert.equal(await store.uebernehme(pid, abzug(), 'b', 100), true);
+    assert.equal(await store.loesche(pid), true);
+    assert.equal(await store.uebernehme(pid, abzug(), 'b', 100), false);
+    assert.equal(await store.reserviere(pid, 'c', 100), 'fertig');
+    assert.equal(await store.kopf(pid), null);
+});

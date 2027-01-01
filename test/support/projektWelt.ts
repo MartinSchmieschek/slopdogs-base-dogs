@@ -244,7 +244,9 @@ class PluginTabellen {
         const alt = await this.lies(pid);
         if (!alt) throw new Error(`Projekt ${pid} fehlt`);
         await this.speicher.delete(`p:${pid}:kopf`);
-        await this.store.uebernehme({ ...alt, ...wie(alt) });
+        await this.speicher.delete(`umzug:${pid}`);
+        await this.store.reserviere(pid, 'test', 60_000);
+        if (!(await this.store.uebernehme(pid, { ...alt, ...wie(alt) }, 'test', 60_000))) throw new Error('uebernehmen');
     }
 
     private static passt(z: object, wo: Wo): boolean {

@@ -6,8 +6,8 @@
  * Die Routen pruefen nur Form und Laengen und rufen `host.projekte`; jede Rolle, jedes Recht am Kennel und jede Grenze
  * rechnet der Server dahinter. Die `pid` im Pfad identifiziert nur. Fehler als `{ fehler, text }`:
  * nicht_gefunden 404, keine_rechte 403, konflikt/zu_viele 409, sonst 400. Ohne `host.projekte` (aelterer Server) 404
- * `{ fehler: 'nicht_verfuegbar' }`. Worker traegt nur der Projekt-Besitzer ein (`/:pid/worker…`); ihr Schluessel steht nur in der
- * Antwort, die ihn erzeugt, mit fertigen Zeilen zum Verbinden. Dieselbe Verwaltung fuer KIs, ohne Einstellungen und Loeschen: `werkzeuge.ts`.
+ * `{ fehler: 'nicht_verfuegbar' }`. Worker gehoeren zum Konto (`/pool…`), ein Projekt waehlt daraus (`/:pid/worker…`); ihr Schluessel
+ * steht nur in der Antwort, die ihn erzeugt, mit fertigen Zeilen zum Verbinden. Dieselbe Verwaltung fuer KIs, ohne Einstellungen und Loeschen: `werkzeuge.ts`.
  */
 
 import type { ProjektPluginUmfeld } from './plugin';
@@ -73,16 +73,20 @@ export class ProjektRouten {
             return e.ok ? { ok: true, daten: { ...e.daten, einrichtung: workerEinrichtung(basis, e.daten.schluessel) } } : e;
         };
         return [
-            workerRoute('GET', '/:pid/worker', async (w, nutzer, a) => {
-                const e = await w.liste(nutzer, pid(a));
+            // `/pool` vor `/:pid`.
+            workerRoute('GET', '/pool', async (w, nutzer) => {
+                const e = await w.pool(nutzer);
                 return e.ok ? { ok: true, daten: { ...e.daten, modelle: WORKER_MODELLE } } : e;
             }),
-            workerRoute('POST', '/:pid/worker', async (w, nutzer, a) => mitEinrichtung(a, await w.eintragen(nutzer, pid(a), a.body))),
-            workerRoute('PUT', '/:pid/worker/:wid', (w, nutzer, a) => w.aendern(nutzer, pid(a), wid(a), a.body)),
-            workerRoute('POST', '/:pid/worker/:wid/schluessel', async (w, nutzer, a) =>
-                mitEinrichtung(a, await w.neuerSchluessel(nutzer, pid(a), wid(a))),
+            workerRoute('POST', '/pool', async (w, nutzer, a) => mitEinrichtung(a, await w.eintragen(nutzer, a.body))),
+            workerRoute('PUT', '/pool/:wid', (w, nutzer, a) => w.aendern(nutzer, wid(a), a.body)),
+            workerRoute('POST', '/pool/:wid/schluessel', async (w, nutzer, a) =>
+                mitEinrichtung(a, await w.neuerSchluessel(nutzer, wid(a))),
             ),
-            workerRoute('DELETE', '/:pid/worker/:wid', (w, nutzer, a) => w.entfernen(nutzer, pid(a), wid(a))),
+            workerRoute('DELETE', '/pool/:wid', (w, nutzer, a) => w.entfernen(nutzer, wid(a))),
+            workerRoute('GET', '/:pid/worker', (w, nutzer, a) => w.liste(nutzer, pid(a))),
+            workerRoute('PUT', '/:pid/worker/:wid', (w, nutzer, a) => w.zuordnen(nutzer, pid(a), wid(a))),
+            workerRoute('DELETE', '/:pid/worker/:wid', (w, nutzer, a) => w.herausnehmen(nutzer, pid(a), wid(a))),
             route('GET', '', async (p, nutzer) => ergebnis(await p.liste(nutzer))),
             route('POST', '', async (p, nutzer, a) => {
                 const titel = titelAus(a.body);

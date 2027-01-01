@@ -91,16 +91,19 @@ test('Plugin: Name, Version, am Dog, genau die Routen aus der Spezifikation, all
         'DELETE /:pid',
         'DELETE /:pid/bindungen/:kennel',
         'DELETE /:pid/worker/:wid',
+        'DELETE /pool/:wid',
         'GET ',
         'GET /:pid',
         'GET /:pid/worker',
+        'GET /pool',
         'POST ',
         'POST /:pid/bindungen',
         'POST /:pid/bindungen/:kennel/neu',
-        'POST /:pid/worker',
-        'POST /:pid/worker/:wid/schluessel',
+        'POST /pool',
+        'POST /pool/:wid/schluessel',
         'PUT /:pid',
         'PUT /:pid/worker/:wid',
+        'PUT /pool/:wid',
     ]);
     for (const r of routen) {
         assert.equal(r.anmeldung, 'pflicht', r.pfad);

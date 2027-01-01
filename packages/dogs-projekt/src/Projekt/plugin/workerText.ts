@@ -146,11 +146,11 @@ export function auftragAlsText(s: ProjektWorkerAuftrag): string {
     ];
     const ergebnisse = Object.keys(WORKER_ERGEBNISSE[s.zweck]);
     return [
-        `# K${s.knoten} (${ROLLE[s.zweck]})\n`,
+        `# K${s.knoten} (${ROLLE[s.zweck]})${s.pid ? ` in project "${s.pid}"` : ''}\n`,
         teil('Your job', AUFTRAG[s.zweck] + (s.team ? `\n${teamText(s.team)}` : '')),
         teil('Your briefing', s.einweisung),
         alsProjekttext(projekt.filter(Boolean).join('\n')),
-        `\n## Hand in\nCall deliver_work with task ${s.knoten}, result ${ergebnisse.map((e) => `"${e}"`).join(' or ')}, and report` +
+        `\n## Hand in\nCall deliver_work with task ${s.knoten}, ${s.pid ? `project "${s.pid}", ` : ''}result ${ergebnisse.map((e) => `"${e}"`).join(' or ')}, and report` +
             `${HINWEIS[s.zweck]}. An answer in the chat reaches nobody: only deliver_work counts. Write in the language of the task. ` +
             `The piece is yours until ${new Date(s.bis).toISOString()}; if it takes longer, call extend_work before that.`,
     ]

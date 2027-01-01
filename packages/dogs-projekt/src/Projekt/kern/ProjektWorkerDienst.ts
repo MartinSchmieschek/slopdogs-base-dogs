@@ -1,11 +1,11 @@
-// ProjektWorkerDienst — Worker eines Projekts: eintragen, Arbeit abholen und abliefern.
+// ProjektWorkerDienst — der Worker-Pool eines Nutzers: eintragen, Projekten zuordnen, Arbeit abholen und abliefern.
 //
-// Hier stehen nur die Regeln, die unter der Kopfsperre der Ablage gelten muessen. Alles nach aussen (Routen, MCP-Zugang fuer die
-// Worker, Texte, Drossel) bringt das Plugin `projekt` aus dogs-projekt mit; es erreicht diesen Dienst als `host.projekte.worker`.
+// Hier stehen nur die Regeln. Alles nach aussen (Routen, MCP-Zugang fuer die Worker, Texte, Drossel) steht unter `plugin/`.
 //
-// - Eintragen darf nur der Projekt-Besitzer. Er vergibt Name, Rollen und Einweisung und bekommt einen Schluessel fuer den Worker.
-//   Der gilt, bis der Besitzer den Worker entfernt oder den Schluessel ersetzt; gespeichert ist nur der Hash.
-// - Der Schluessel ist KEINE Anmeldung des Besitzers: er wird nur hier geprueft und kennt nur das Projekt seiner Zeile und die
+// - Ein Worker gehoert dem, der ihn eintraegt (Name, Rollen, Einweisung, Modell), und steht in dessen Pool. Jedes Projekt des
+//   Besitzers waehlt daraus; ein Worker kann in mehreren arbeiten, mit demselben Schluessel. Der gilt, bis der Besitzer den
+//   Worker entfernt oder den Schluessel ersetzt; gespeichert ist nur der Hash.
+// - Der Schluessel ist KEINE Anmeldung des Besitzers: er wird nur hier geprueft und kennt nur die Projekte des Workers und die
 //   Aufrufe unten. Freigeben, abnehmen, zurueckweisen, binden und einstellen gibt es fuer Worker nicht.
 // - Ein Worker handelt als `worker:<wid>`. Damit sind zwei Worker eines Besitzers verschiedene Halter (ProjektUebergaenge).
 // - Rollen: recherchieren (Frage, die ein Planer an die Recherche gab: Antwort oder weiter an den Menschen), planen (Aufgabe in
@@ -18,6 +18,8 @@
 // - Frist: ein Stueck gehoert dem Worker WORKER_FRIST_MS, laenger mit `verlaengern`. Danach gibt es der naechste Abruf eines Workers
 //   frei (kein Zeitgeber). Liefert jemand spaeter, zaehlt es nur, solange ihm das Stueck noch gehoert. Laeuft dieselbe
 //   freigegebene Aufgabe MAX_ABGELAUFEN-mal ab, geht sie als Frage an den Menschen.
+// - Mehrere Projekte kommen reihum dran; `gleichzeitig` gilt ueber alle zusammen. Nummern (K7) sind je Projekt: gibt es eine
+//   doppelt, muss der Worker das Projekt dazusagen.
 // - Alles unter der Kopfsperre der Ablage (`aendere`): zwei Abrufe zugleich bekommen nie dasselbe exklusive Stueck, und ein
 //   entfernter Worker oder ein ersetzter Schluessel schreibt auch mitten in einem Aufruf nichts mehr.
 
@@ -34,6 +36,7 @@ import {
     type ProjektFaehigkeit,
     type ProjektKnotenZeile,
     type ProjektKopfZeile,
+    type ProjektPoolWorker,
     type ProjektStueckZeile,
     type ProjektTxLeser,
     type ProjektWorkerProfil,
@@ -47,6 +50,9 @@ import type { ProjektDaten, ProjektSchreibDaten } from './projektTypen';
 /** Lang genug, dass ein beliebiges Programm nicht staendig verlaengern muss; ein abgestuerztes haelt die Aufgabe nicht laenger auf. */
 export const WORKER_FRIST_MS = 2 * 60 * 60_000;
 export const MAX_WORKER_JE_PROJEKT = 20;
+export const MAX_WORKER_JE_NUTZER = 50;
+/** So viele Projekte sieht ein Abruf hoechstens durch. */
+export const MAX_PROJEKTE_JE_WORKER = 20;
 /** So oft darf dieselbe Freigabe ohne Ergebnis zurueckkommen (Frist oder zurueckgegeben), dann fragt der Server den Menschen. */
 export const MAX_ABGELAUFEN = 3;
 /** So viele gescheiterte Versuche, dann steigt die Mindeststufe. */
@@ -115,7 +121,19 @@ export interface WorkerSicht extends ProjektWorkerProfil {
     readonly stuecke: readonly WorkerStueck[];
 }
 
+/** Ein Worker im Pool, mit den Projekten, in denen er arbeitet. */
+export interface WorkerPoolSicht extends WorkerSicht {
+    readonly projekte: readonly WorkerProjekt[];
+}
+
+export interface WorkerProjekt {
+    readonly pid: string;
+    readonly titel: string;
+}
+
 export interface WorkerStueck {
+    /** pid */
+    readonly projekt: string;
     readonly knoten: number;
     readonly zweck: ProjektWorkerRolle;
     readonly bis: number;
@@ -142,6 +160,8 @@ export interface WorkerAuftrag {
     readonly zweck: ProjektWorkerRolle;
     readonly bis: number;
     readonly projekt: string;
+    /** Nur, wenn der Worker in mehreren Projekten arbeitet: dann gehoert sie beim Abliefern dazu. */
+    readonly pid?: string;
     readonly titel: string;
     readonly einweisung: string;
     /** Von oben nach unten: der Weg vom Ziel bis zu dieser Aufgabe. */
@@ -164,12 +184,16 @@ export interface WorkerAuftrag {
 
 /** Wer einen Uebergang ausfuehrt; ein eben entfernter Worker hat kein Modell mehr. */
 type Handelnder = { readonly wid: string; readonly modell: string | null };
-type Wer = { readonly worker: ProjektWorkerZeile; readonly kopf: ProjektKopfZeile; readonly schluesselHash: string };
+type Wer = { readonly worker: ProjektPoolWorker; readonly koepfe: readonly ProjektKopfZeile[]; readonly schluesselHash: string };
 type Plan<T> = ProjektAenderung<T> | ProjektAbbruch;
 
 export class ProjektWorkerDienst {
     /** Wartende Abrufe je Projekt: jede Aenderung weckt sie. */
-    private readonly wartende = new Map<string, Map<() => void, string>>();
+    private readonly wartende = new Map<string, Set<() => void>>();
+    /** Dieselben, jeder einmal: wer wartet. */
+    private readonly wartet = new Map<() => void, string>();
+    /** Aus welchem Projekt ein Worker zuletzt etwas bekam: das naechste Mal kommt erst das naechste dran. */
+    private readonly zuletzt = new Map<string, string>();
     private readonly weckt = new Set<string>();
     private nachsehende = 0;
     private readonly schlange: (() => void)[] = [];
@@ -181,7 +205,23 @@ export class ProjektWorkerDienst {
         private readonly beiAenderung?: (pid: string) => void,
     ) {}
 
-    // ================================================================== Verwaltung (nur der Projekt-Besitzer)
+    // ================================================================== Verwaltung (nur der Besitzer)
+
+    /** Alle Worker des Nutzers, mit ihren Projekten und dem, was sie gerade in der Hand haben. */
+    async pool(nutzerId: string): Promise<WorkerErgebnis<{ readonly worker: readonly WorkerPoolSicht[] }>> {
+        const worker = await this.store.poolVon(nutzerId);
+        const koepfe = await this.store.koepfe([...new Set(worker.flatMap((w) => w.projekte))]);
+        const stuecke = (await Promise.all(koepfe.map((k) => this.store.stueckeVon(k.pid)))).flat();
+        return {
+            ok: true,
+            daten: {
+                worker: worker.map((w) => ({
+                    ...ProjektWorkerDienst.sicht(w, stuecke),
+                    projekte: koepfe.filter((k) => w.projekte.includes(k.pid)).map(({ pid, titel }) => ({ pid, titel })),
+                })),
+            },
+        };
+    }
 
     async liste(nutzerId: string, pid: string): Promise<WorkerErgebnis<WorkerUebersicht>> {
         const kopf = await this.eigenes(nutzerId, pid);
@@ -234,7 +274,7 @@ export class ProjektWorkerDienst {
         this.weckt.add(pid);
         setTimeout(() => {
             this.weckt.delete(pid);
-            for (const wecke of [...(this.wartende.get(pid)?.keys() ?? [])]) wecke();
+            for (const wecke of [...(this.wartende.get(pid) ?? [])]) wecke();
         }, WECKEN_NACH_MS).unref();
     }
 
@@ -252,64 +292,100 @@ export class ProjektWorkerDienst {
         }
     }
 
-    /** Eintragen; der Schluessel steht nur in dieser Antwort. */
-    async eintragen(nutzerId: string, pid: string, eingabe: unknown): Promise<WorkerErgebnis<{ wid: string; schluessel: string }>> {
-        const kopf = await this.eigenes(nutzerId, pid);
-        if (!kopf) return nichtGefunden();
+    /** In den Pool eintragen, mit `projekte` (pids) gleich in diese Projekte. Der Schluessel steht nur in dieser Antwort. */
+    async eintragen(
+        nutzerId: string,
+        eingabe: unknown,
+    ): Promise<WorkerErgebnis<{ wid: string; schluessel: string; projekte: readonly string[] }>> {
         const felder = ProjektWorkerDienst.felder(eingabe, true);
         if (typeof felder === 'string') return nein('ungueltig', felder);
+        const pids = (eingabe as { projekte?: unknown }).projekte ?? [];
+        if (!Array.isArray(pids) || pids.length > MAX_PROJEKTE_JE_WORKER || !pids.every((pid) => typeof pid === 'string'))
+            return nein('ungueltig', `The projects must be a list of at most ${MAX_PROJEKTE_JE_WORKER} project ids.`);
+        for (const pid of pids) {
+            if (!(await this.eigenes(nutzerId, pid))) return nichtGefunden();
+            if ((await this.store.workerVon(pid)).length >= MAX_WORKER_JE_PROJEKT) return projektVoll();
+        }
         const wid = zufall(WID_ZEICHEN, 12);
         const schluessel = neuerSchluessel();
-        const angelegt = await this.store.workerAnlegen(
-            {
-                wid,
-                pid,
-                ...(felder as Omit<ProjektWorkerProfil, 'einweisung'>),
-                einweisung: felder.einweisung ?? '',
-                angelegtVon: nutzerId,
-                schluesselHash: hash(schluessel),
-            },
-            MAX_WORKER_JE_PROJEKT,
-            ereignis(nutzerId, `Worker added: ${felder.name} (${felder.modell})`),
-        );
-        if (angelegt === 'nicht_gefunden') return nichtGefunden();
-        if (angelegt === 'zu_viele') return nein('zu_viele', `A project can have at most ${MAX_WORKER_JE_PROJEKT} workers.`);
-        this.melde(pid);
-        return { ok: true, daten: { wid, schluessel } };
+        const neu = {
+            wid,
+            ...(felder as Omit<ProjektWorkerProfil, 'einweisung'>),
+            einweisung: felder.einweisung ?? '',
+            angelegtVon: nutzerId,
+            schluesselHash: hash(schluessel),
+        };
+        if ((await this.store.workerAnlegen(neu, MAX_WORKER_JE_NUTZER)) === 'zu_viele')
+            return nein('zu_viele', `You can have at most ${MAX_WORKER_JE_NUTZER} workers.`);
+        // Der Schluessel muss hinaus, auch wenn ein Projekt inzwischen voll oder weg ist: `projekte` sagt, wo es geklappt hat.
+        const projekte: string[] = [];
+        for (const pid of new Set<string>(pids)) if ((await this.zuordnen(nutzerId, pid, wid)).ok) projekte.push(pid);
+        return { ok: true, daten: { wid, schluessel, projekte } };
     }
 
-    async aendern(nutzerId: string, pid: string, wid: string, eingabe: unknown): Promise<WorkerErgebnis<{ geaendert: true }>> {
-        if (!(await this.eigenes(nutzerId, pid))) return nichtGefunden();
+    async aendern(nutzerId: string, wid: string, eingabe: unknown): Promise<WorkerErgebnis<{ geaendert: true }>> {
         const felder = ProjektWorkerDienst.felder(eingabe, false);
         if (typeof felder === 'string') return nein('ungueltig', felder);
-        const geaendert = await this.store.workerAendern(pid, wid, felder, ereignis(nutzerId, 'Worker changed'));
-        if (!geaendert) return nichtGefunden();
-        if (felder.rollen) await this.gibFrei(pid);
-        if (felder.rollen && !felder.rollen.includes('bauen')) await this.zuweisungLoesen(pid, wid, nutzerId);
-        if (felder.rollen) await this.forschungOhneWorker(pid);
-        this.melde(pid);
+        const worker = await this.store.workerAendern(nutzerId, wid, felder);
+        if (!worker) return nichtGefunden();
+        for (const pid of worker.projekte) {
+            if (felder.rollen) await this.aufraeumen(pid, felder.rollen.includes('bauen') ? null : wid, nutzerId);
+            this.melde(pid);
+        }
         return { ok: true, daten: { geaendert: true } };
     }
 
     /** Neuer Schluessel: der bisherige gilt sofort nicht mehr. */
-    async neuerSchluessel(nutzerId: string, pid: string, wid: string): Promise<WorkerErgebnis<{ schluessel: string }>> {
-        if (!(await this.eigenes(nutzerId, pid))) return nichtGefunden();
+    async neuerSchluessel(nutzerId: string, wid: string): Promise<WorkerErgebnis<{ schluessel: string }>> {
         const schluessel = neuerSchluessel();
-        const felder = { schluesselHash: hash(schluessel) };
-        if (!(await this.store.workerAendern(pid, wid, felder, ereignis(nutzerId, 'Worker got a new key')))) return nichtGefunden();
-        this.melde(pid);
+        if (!(await this.store.workerAendern(nutzerId, wid, { schluesselHash: hash(schluessel) }))) return nichtGefunden();
         return { ok: true, daten: { schluessel } };
     }
 
-    /** Entfernen: erst den Eintrag (ab dann schreibt er nichts mehr), dann sein Stueck fuer andere frei. */
-    async entfernen(nutzerId: string, pid: string, wid: string): Promise<WorkerErgebnis<{ entfernt: true }>> {
-        if (!(await this.eigenes(nutzerId, pid))) return nichtGefunden();
-        if (!(await this.store.workerEntfernen(pid, wid, ereignis(nutzerId, 'Worker removed')))) return nichtGefunden();
-        await this.gibFrei(pid);
-        await this.zuweisungLoesen(pid, wid, nutzerId);
-        await this.forschungOhneWorker(pid);
-        this.melde(pid);
+    /** Ganz entfernen: erst den Eintrag (ab dann schreibt er nichts mehr), dann je Projekt seine Arbeit fuer andere frei. */
+    async entfernen(nutzerId: string, wid: string): Promise<WorkerErgebnis<{ entfernt: true }>> {
+        const worker = await this.store.workerEntfernen(nutzerId, wid);
+        if (!worker) return nichtGefunden();
+        this.zuletzt.delete(wid);
+        for (const pid of worker.projekte) await this.nimmHeraus(nutzerId, pid, worker);
         return { ok: true, daten: { entfernt: true } };
+    }
+
+    /** Einen Worker aus dem eigenen Pool in ein eigenes Projekt aufnehmen; ist er schon darin, aendert sich nichts. */
+    async zuordnen(nutzerId: string, pid: string, wid: string): Promise<WorkerErgebnis<{ zugeordnet: true }>> {
+        const worker = (await this.store.poolVon(nutzerId)).find((w) => w.wid === wid);
+        if (!worker || !(await this.eigenes(nutzerId, pid))) return nichtGefunden();
+        if (!worker.projekte.includes(pid)) {
+            if (worker.projekte.length >= MAX_PROJEKTE_JE_WORKER)
+                return nein('zu_viele', `A worker can be in at most ${MAX_PROJEKTE_JE_WORKER} projects.`);
+            const neu = ereignis(nutzerId, `Worker added: ${worker.name} (${worker.modell})`);
+            const r = await this.store.workerZuordnen(pid, wid, MAX_WORKER_JE_PROJEKT, neu);
+            if (r === 'nicht_gefunden') return nichtGefunden();
+            if (r === 'zu_viele') return projektVoll();
+            this.melde(pid);
+        }
+        return { ok: true, daten: { zugeordnet: true } };
+    }
+
+    /** Aus einem Projekt nehmen; im Pool und in den anderen Projekten bleibt er. */
+    async herausnehmen(nutzerId: string, pid: string, wid: string): Promise<WorkerErgebnis<{ herausgenommen: true }>> {
+        const worker = (await this.store.poolVon(nutzerId)).find((w) => w.wid === wid);
+        if (!worker || !(await this.eigenes(nutzerId, pid)) || !(await this.nimmHeraus(nutzerId, pid, worker))) return nichtGefunden();
+        return { ok: true, daten: { herausgenommen: true } };
+    }
+
+    private async nimmHeraus(nutzerId: string, pid: string, worker: ProjektPoolWorker): Promise<boolean> {
+        if (!(await this.store.workerHerausnehmen(pid, worker.wid, ereignis(nutzerId, `Worker removed: ${worker.name}`)))) return false;
+        await this.aufraeumen(pid, worker.wid, nutzerId);
+        this.melde(pid);
+        return true;
+    }
+
+    /** Die Worker eines Projekts sind andere geworden: liegengebliebene Stuecke, Zuweisungen an `wid` und Recherchen loesen. */
+    private async aufraeumen(pid: string, wid: string | null, nutzerId: string): Promise<void> {
+        await this.gibFrei(pid);
+        if (wid) await this.zuweisungLoesen(pid, wid, nutzerId);
+        await this.forschungOhneWorker(pid);
     }
 
     /** Der Zugewiesene ist weg oder baut nicht mehr: seine Aufgaben darf jeder nehmen, seine unfertige Variante faellt aus dem Vergleich. Gebautes bleibt. */
@@ -342,7 +418,7 @@ export class ProjektWorkerDienst {
      */
     async naechste(
         schluessel: unknown,
-        wunsch?: { readonly knoten?: unknown; readonly warten?: unknown; readonly signal?: AbortSignal },
+        wunsch?: { readonly knoten?: unknown; readonly projekt?: unknown; readonly warten?: unknown; readonly signal?: AbortSignal },
     ): Promise<WorkerErgebnis<WorkerAuftrag | null>> {
         const warten = typeof wunsch?.warten === 'number' ? Math.min(Math.max(0, wunsch.warten), WARTEN_MAX_MS) : 0;
         const ende = Date.now() + warten;
@@ -352,14 +428,14 @@ export class ProjektWorkerDienst {
             const wer = await this.wer(schluessel);
             if (!wer) return schluesselUngueltig();
             // Vor dem Nachsehen anstellen: was dazwischen geschieht, weckt schon.
-            const wecker = this.stelleAn(wer.worker);
+            const wecker = this.stelleAn(wer);
             try {
                 const hole = (): Promise<WorkerErgebnis<WorkerAuftrag | null>> =>
-                    gewartet && wunsch?.signal?.aborted ? Promise.resolve({ ok: true, daten: null }) : this.hole(wer, wunsch?.knoten);
+                    gewartet && wunsch?.signal?.aborted ? Promise.resolve({ ok: true, daten: null }) : this.hole(wer, wunsch);
                 const r = await (gewartet ? this.derReiheNach(hole) : hole());
                 const rest = ende - Date.now();
                 if (!r.ok || r.daten || rest <= 0 || !wecker || wunsch?.signal?.aborted) return r;
-                if ((await this.gehalten(wer.worker)).length >= wer.worker.gleichzeitig) return r;
+                if ((await this.gehalten(wer)).length >= wer.worker.gleichzeitig) return r;
                 await wecker.warte(Math.min(rest, NACHSEHEN_MS), wunsch?.signal);
             } finally {
                 wecker?.weg();
@@ -367,30 +443,38 @@ export class ProjektWorkerDienst {
         }
     }
 
-    /** Was der Worker gerade in der Hand hat. */
+    /** Was der Worker gerade in der Hand hat, aus allen seinen Projekten. */
     async haelt(schluessel: unknown): Promise<WorkerErgebnis<readonly WorkerStueck[]>> {
         const wer = await this.wer(schluessel);
-        return wer ? { ok: true, daten: await this.gehalten(wer.worker) } : schluesselUngueltig();
+        return wer ? { ok: true, daten: await this.gehalten(wer) } : schluesselUngueltig();
     }
 
-    private async gehalten(w: ProjektWorkerZeile): Promise<WorkerStueck[]> {
-        return ProjektWorkerDienst.sicht(w, await this.store.stueckeVon(w.pid)).stuecke.filter((s) => s.bis > this.uhr());
+    /** Die Projekte, in denen er arbeitet. */
+    async projekte(schluessel: unknown): Promise<WorkerErgebnis<readonly WorkerProjekt[]>> {
+        const wer = await this.wer(schluessel);
+        return wer ? { ok: true, daten: wer.koepfe.map(({ pid, titel }) => ({ pid, titel })) } : schluesselUngueltig();
+    }
+
+    private async inDerHand(wid: string, koepfe: readonly ProjektKopfZeile[]): Promise<ProjektStueckZeile[]> {
+        return (await Promise.all(koepfe.map((k) => this.store.stueckeVon(k.pid)))).flat().filter((s) => s.wid === wid);
+    }
+
+    private async gehalten(wer: Wer): Promise<WorkerStueck[]> {
+        return (await this.inDerHand(wer.worker.wid, wer.koepfe)).filter((s) => s.bis > this.uhr()).map(stueckSicht);
     }
 
     /** Ein Platz unter den Wartenden; null, wenn der Worker schon so viele hat, wie er Stuecke halten darf. */
-    private stelleAn(w: ProjektWorkerZeile): { warte(ms: number, signal?: AbortSignal): Promise<void>; weg(): void } | null {
-        const alle = this.wartende.get(w.pid) ?? new Map<() => void, string>();
-        const gesamt = [...this.wartende.values()].reduce((n, m) => n + m.size, 0);
+    private stelleAn({ worker, koepfe }: Wer): { warte(ms: number, signal?: AbortSignal): Promise<void>; weg(): void } | null {
         if (
-            gesamt >= WARTENDE_GESAMT ||
-            alle.size >= WARTENDE_JE_PROJEKT ||
-            [...alle.values()].filter((wid) => wid === w.wid).length >= w.gleichzeitig
+            this.wartet.size >= WARTENDE_GESAMT ||
+            koepfe.some((k) => (this.wartende.get(k.pid)?.size ?? 0) >= WARTENDE_JE_PROJEKT) ||
+            [...this.wartet.values()].filter((wid) => wid === worker.wid).length >= worker.gleichzeitig
         )
             return null;
         let wecke!: () => void;
         const geweckt = new Promise<void>((los) => (wecke = los));
-        alle.set(wecke, w.wid);
-        this.wartende.set(w.pid, alle);
+        this.wartet.set(wecke, worker.wid);
+        for (const { pid } of koepfe) this.wartende.set(pid, (this.wartende.get(pid) ?? new Set<() => void>()).add(wecke));
         return {
             warte: async (ms, signal) => {
                 const uhr = setTimeout(wecke, ms);
@@ -400,46 +484,101 @@ export class ProjektWorkerDienst {
                 signal?.removeEventListener('abort', wecke);
             },
             weg: () => {
-                alle.delete(wecke);
-                if (alle.size === 0 && this.wartende.get(w.pid) === alle) this.wartende.delete(w.pid);
+                this.wartet.delete(wecke);
+                for (const { pid } of koepfe) {
+                    const hier = this.wartende.get(pid);
+                    hier?.delete(wecke);
+                    if (hier?.size === 0) this.wartende.delete(pid);
+                }
             },
         };
     }
 
-    private async hole(wer: Wer, knoten: unknown): Promise<WorkerErgebnis<WorkerAuftrag | null>> {
-        const { worker, kopf, schluesselHash } = wer;
-        await this.gibFrei(worker.pid);
+    private async hole(
+        wer: Wer,
+        wunsch?: { readonly knoten?: unknown; readonly projekt?: unknown },
+    ): Promise<WorkerErgebnis<WorkerAuftrag | null>> {
+        const { worker } = wer;
+        const koepfe = projekteVon(wer, wunsch?.projekt);
+        if (!koepfe) return fremdesProjekt(wer);
+        const hat = await this.gehalten(wer);
+        if (typeof wunsch?.knoten === 'number') {
+            const { knoten } = wunsch;
+            const treffer = koepfe.filter((k) => hat.some((s) => s.knoten === knoten && s.projekt === k.pid));
+            if (treffer.length > 1) return mehrdeutig(knoten, treffer);
+            return treffer[0] ? this.holeAus(wer, treffer[0], 0, knoten) : konflikt(`you do not hold K${knoten}`);
+        }
+        const je = new Map(koepfe.map((k) => [k.pid, 0]));
+        for (const s of hat) je.set(s.projekt, (je.get(s.projekt) ?? 0) + 1);
+        // Reihum ab dem Projekt nach dem letzten; wer nur eins halten darf, sieht zuerst nach seinem angefangenen.
+        const letztes = koepfe.findIndex((k) => k.pid === this.zuletzt.get(worker.wid)) + 1;
+        const reihe = [...koepfe.slice(letztes), ...koepfe.slice(0, letztes)];
+        if (worker.gleichzeitig === 1) reihe.sort((a, z) => je.get(z.pid)! - je.get(a.pid)!);
+        for (const kopf of reihe) {
+            const anderswo = [...je].reduce((n, [pid, zahl]) => (pid === kopf.pid ? n : n + zahl), 0);
+            const r = await this.holeAus(wer, kopf, anderswo);
+            if (!r.ok) return r;
+            if (r.daten) {
+                this.zuletzt.set(worker.wid, kopf.pid);
+                return r;
+            }
+            // Hinfaellige Stuecke sind jetzt weg und halten im naechsten Projekt keinen Platz mehr besetzt.
+            if (je.get(kopf.pid)) je.set(kopf.pid, (await this.inDerHand(worker.wid, [kopf])).length);
+        }
+        return { ok: true, daten: null };
+    }
+
+    /** Das naechste Stueck aus einem Projekt. `anderswo` = so viele haelt er in anderen. */
+    private async holeAus(
+        wer: Wer,
+        kopf: ProjektKopfZeile,
+        anderswo: number,
+        knoten?: number,
+    ): Promise<WorkerErgebnis<WorkerAuftrag | null>> {
+        const { worker, schluesselHash } = wer;
+        const { pid } = kopf;
+        await this.gibFrei(pid);
         // Erst nur lesen: ist nichts da, braucht es die Kopfsperre nicht. Was hier da ist, wird darunter noch einmal geprueft.
-        const vorab = await this.nimm(worker, this.store.lesend(kopf), knoten);
+        const vorab = await this.nimm({ ...worker, pid }, this.store.lesend(kopf), anderswo, knoten);
         if (!('abbruch' in vorab) && !vorab.wert && !vorab.stuecke?.loese?.length) return { ok: true, daten: null };
-        const r = await this.store.aendere<ProjektStueckZeile | null>(worker.pid, async (leser) => {
+        const r = await this.store.aendere<ProjektStueckZeile | null>(pid, async (leser) => {
             const ich = await leser.worker(worker.wid, schluesselHash);
             if (!ich) return { abbruch: true, fehler: 'keine_rechte', grund: 'worker' };
-            return this.nimm(ich, leser, knoten);
+            return this.nimm(ich, leser, anderswo, knoten);
         });
-        if (!r.ok) return 'grund' in r && r.grund === 'worker' ? schluesselUngueltig() : konflikt(('grund' in r && r.grund) || r.fehler);
+        if (!r.ok) {
+            const grund = ('grund' in r && r.grund) || r.fehler;
+            if (grund !== 'worker' && grund !== 'nicht_gefunden') return konflikt(grund);
+            // Eben entfernt, oder nur dieses Projekt ist weg oder hat ihn herausgenommen.
+            return (await this.giltNoch(schluesselHash)) ? { ok: true, daten: null } : schluesselUngueltig();
+        }
         if (!r.wert) return { ok: true, daten: null };
-        this.melde(worker.pid);
-        return { ok: true, daten: await this.auftrag(kopf, worker, r.wert) };
+        this.melde(pid);
+        return { ok: true, daten: await this.auftrag(kopf, worker, r.wert, wer.koepfe.length > 1) };
     }
 
     /** Die Frist des eigenen Stuecks neu setzen. */
-    async verlaengern(schluessel: unknown, knoten?: unknown): Promise<WorkerErgebnis<{ bis: number }>> {
-        return this.amStueck(schluessel, typeof knoten === 'number' ? knoten : undefined, async (stueck) => {
+    async verlaengern(schluessel: unknown, knoten?: unknown, projekt?: unknown): Promise<WorkerErgebnis<{ bis: number }>> {
+        return this.amStueck(schluessel, typeof knoten === 'number' ? knoten : undefined, projekt, async (stueck) => {
             const bis = this.uhr() + WORKER_FRIST_MS;
             return { wert: { bis }, stuecke: { setze: { ...stueck, bis } } };
         });
     }
 
     /** Das eigene Stueck ohne Ergebnis zurueckgeben. */
-    async zurueckgeben(schluessel: unknown, knoten?: unknown): Promise<WorkerErgebnis<{ zurueckgegeben: number }>> {
-        const r = await this.gibZurueck(schluessel, knoten, true);
-        return !r.ok && r.text === PROJEKT_VOLL ? this.gibZurueck(schluessel, knoten, false) : r;
+    async zurueckgeben(schluessel: unknown, knoten?: unknown, projekt?: unknown): Promise<WorkerErgebnis<{ zurueckgegeben: number }>> {
+        const r = await this.gibZurueck(schluessel, knoten, projekt, true);
+        return !r.ok && r.text === PROJEKT_VOLL ? this.gibZurueck(schluessel, knoten, projekt, false) : r;
     }
 
     /** `fragen` false: auch beim dritten Mal nur freigeben (im vollen Projekt hat die Frage keinen Platz). */
-    private async gibZurueck(schluessel: unknown, knoten: unknown, fragen: boolean): Promise<WorkerErgebnis<{ zurueckgegeben: number }>> {
-        return this.amStueck(schluessel, typeof knoten === 'number' ? knoten : undefined, async (stueck, leser, worker) => {
+    private async gibZurueck(
+        schluessel: unknown,
+        knoten: unknown,
+        projekt: unknown,
+        fragen: boolean,
+    ): Promise<WorkerErgebnis<{ zurueckgegeben: number }>> {
+        return this.amStueck(schluessel, typeof knoten === 'number' ? knoten : undefined, projekt, async (stueck, leser, worker) => {
             const wert = { zurueckgegeben: stueck.nr };
             const stuecke = { loese: [stueck] };
             if (stueck.zweck === 'recherchieren') return { ...(await this.forschungOhneErgebnis(stueck, ZURUECK, leser)), wert, stuecke };
@@ -452,7 +591,7 @@ export class ProjektWorkerDienst {
     /** Das Ergebnis abliefern; das Stueck ist danach abgegeben. */
     async liefern(schluessel: unknown, eingabe: unknown): Promise<WorkerErgebnis<{ knoten: number; status: string }>> {
         const e = objekt(eingabe) ? eingabe : {};
-        return this.amStueck(schluessel, e.knoten ?? 0, async (stueck, leser, worker) => {
+        return this.amStueck(schluessel, e.knoten ?? 0, e.projekt, async (stueck, leser, worker) => {
             const stuecke = { loese: [stueck] };
             if (stueck.zweck === 'pruefen') return this.befund(stueck, e, leser, worker);
             if (stueck.zweck === 'recherchieren') return this.antwort(stueck, e, leser, worker);
@@ -496,20 +635,32 @@ export class ProjektWorkerDienst {
         });
     }
 
-    /** Das Projekt lesen (Ansichten wie der Projekt-Dog, ohne Eingaenge). */
+    /** Ein Projekt lesen (Ansichten wie der Projekt-Dog, ohne Eingaenge). Ohne `projekt` das einzige, sonst das, in dem er gerade etwas haelt. */
     async lesen(schluessel: unknown, anfrage: unknown): Promise<WorkerErgebnis<ProjektDaten>> {
         const wer = await this.wer(schluessel);
         if (!wer) return schluesselUngueltig();
-        const a = objekt(anfrage) ? anfrage : {};
+        const { projekt, ...a } = objekt(anfrage) ? anfrage : {};
         if (a.op !== undefined) return nein('ungueltig', 'Reading only.');
-        const r = await new ProjektAnsichten(this.store, wer.kopf, halter(wer.worker.wid), 'editor', true).zeige(a);
+        let koepfe = projekteVon(wer, projekt);
+        if (!koepfe) return fremdesProjekt(wer);
+        if (koepfe.length > 1) {
+            const hat = await this.gehalten(wer);
+            koepfe = koepfe.filter((k) => hat.some((s) => s.projekt === k.pid));
+        }
+        if (koepfe.length !== 1) return nein('ungueltig', `Say which project. ${projektliste(wer.koepfe)}`);
+        const r = await new ProjektAnsichten(this.store, koepfe[0], halter(wer.worker.wid), 'editor', true).zeige(a);
         if (r.ok) return { ok: true, daten: r.daten };
         return nein(r.fehler === 'nicht_gefunden' ? 'nicht_gefunden' : 'ungueltig', r.grund ?? r.fehler);
     }
 
     // ------------------------------------------------------------------ Stueck nehmen
 
-    private async nimm(ich: ProjektWorkerZeile, leser: ProjektTxLeser, knoten: unknown): Promise<Plan<ProjektStueckZeile | null>> {
+    private async nimm(
+        ich: ProjektWorkerZeile,
+        leser: ProjektTxLeser,
+        anderswo: number,
+        knoten?: number,
+    ): Promise<Plan<ProjektStueckZeile | null>> {
         const jetzt = this.uhr();
         const stuecke = await leser.stuecke();
         const setze = (nr: number, zweck: ProjektWorkerRolle, ver: number, seit = jetzt): ProjektStueckZeile => ({
@@ -529,14 +680,14 @@ export class ProjektWorkerDienst {
             const noch = k && ich.rollen.includes(m.zweck) && (await ProjektWorkerDienst.gilt(m, k, leser));
             (noch ? meine : tot).push(m);
         }
-        const nochmal = typeof knoten === 'number' ? meine.find((m) => m.nr === knoten) : ich.gleichzeitig === 1 ? meine[0] : undefined;
+        const nochmal = knoten !== undefined ? meine.find((m) => m.nr === knoten) : ich.gleichzeitig === 1 ? meine[0] : undefined;
         if (nochmal) {
             const s = setze(nochmal.nr, nochmal.zweck, nochmal.ver, nochmal.seit);
             return { wert: s, stuecke: { setze: s, loese: tot } };
         }
-        if (typeof knoten === 'number') return { abbruch: true, fehler: 'konflikt', grund: `you do not hold K${knoten}` };
+        if (knoten !== undefined) return { abbruch: true, fehler: 'konflikt', grund: `you do not hold K${knoten}` };
         const nichts = { wert: null, stuecke: { loese: tot } };
-        if (meine.length >= ich.gleichzeitig) return nichts;
+        if (meine.length + anderswo >= ich.gleichzeitig) return nichts;
 
         const fremde = stuecke.filter((s) => s.wid !== ich.wid);
         const aktive = (await leser.alleWorker()).filter((w) => frisch(w, jetzt));
@@ -932,21 +1083,32 @@ export class ProjektWorkerDienst {
     private async amStueck<T>(
         schluessel: unknown,
         /** Welches Stueck; fehlt = das einzige. */
-        nr: unknown,
+        knoten: unknown,
+        /** pid, wenn es die Nummer in mehreren seiner Projekte gibt. */
+        projekt: unknown,
         plane: (stueck: ProjektStueckZeile, leser: ProjektTxLeser, worker: ProjektWorkerZeile) => Promise<Plan<T>>,
     ): Promise<WorkerErgebnis<T>> {
         const wer = await this.wer(schluessel);
         if (!wer) return schluesselUngueltig();
-        const { pid, wid } = wer.worker;
+        const koepfe = projekteVon(wer, projekt);
+        if (!koepfe) return fremdesProjekt(wer);
+        const { wid } = wer.worker;
+        const hat = await this.inDerHand(wid, koepfe);
+        const treffer = knoten === undefined ? hat : hat.filter((s) => s.nr === knoten);
+        const liste = hat.map((s) => `K${s.nr}`).join(', ');
+        if (treffer.length > 1)
+            return knoten === undefined
+                ? konflikt(`you hold ${liste}: say which task`)
+                : mehrdeutig(
+                      treffer[0].nr,
+                      koepfe.filter((k) => treffer.some((s) => s.pid === k.pid)),
+                  );
+        if (treffer.length === 0) return konflikt(hat.length > 0 ? `you hold ${liste}, not that one` : 'kein_stueck');
+        const { pid, nr } = treffer[0];
         const r = await this.store.aendere<T>(pid, async (leser) => {
             const ich = await leser.worker(wid, wer.schluesselHash);
             if (!ich) return { abbruch: true, fehler: 'keine_rechte', grund: 'worker' };
-            const meine = (await leser.stuecke()).filter((s) => s.wid === wid);
-            const liste = meine.map((s) => `K${s.nr}`).join(', ');
-            if (nr === undefined && meine.length > 1)
-                return { abbruch: true, fehler: 'konflikt', grund: `you hold ${liste}: say which task` };
-            const stueck = nr === undefined ? meine[0] : meine.find((s) => s.nr === nr);
-            if (!stueck && meine.length > 0) return { abbruch: true, fehler: 'konflikt', grund: `you hold ${liste}, not that one` };
+            const stueck = (await leser.stuecke()).find((s) => s.wid === wid && s.nr === nr);
             const [k] = stueck ? await leser.knoten([stueck.nr]) : [];
             if (!stueck || !k || !ich.rollen.includes(stueck.zweck) || !(await ProjektWorkerDienst.gilt(stueck, k, leser)))
                 return { abbruch: true, fehler: 'konflikt', grund: 'kein_stueck' };
@@ -957,7 +1119,8 @@ export class ProjektWorkerDienst {
             return { ok: true, daten: r.wert };
         }
         const grund = 'grund' in r ? r.grund : undefined;
-        if (grund === 'worker') return schluesselUngueltig();
+        if (grund === 'worker' || r.fehler === 'nicht_gefunden')
+            return (await this.giltNoch(wer.schluesselHash)) ? konflikt('kein_stueck') : schluesselUngueltig();
         if (grund === 'zu_viele_knoten') return nein('konflikt', PROJEKT_VOLL);
         if (r.fehler === 'ungueltig') return nein('ungueltig', `Invalid or missing: ${grund ?? 'input'}.`);
         return konflikt(grund ?? r.fehler);
@@ -995,19 +1158,29 @@ export class ProjektWorkerDienst {
         return v.ok ? v.plane(leser) : { abbruch: true, fehler: v.fehler, grund: v.grund };
     }
 
-    /** Der Worker zu einem Schluessel. Sein Projekt gibt es noch, und wer ihn eingetragen hat, besitzt es noch. */
+    /** Der Worker zu einem Schluessel, mit den Projekten, die es noch gibt und die noch seinem Besitzer gehoeren. */
     private async wer(schluessel: unknown): Promise<Wer | null> {
         if (typeof schluessel !== 'string' || !schluessel.startsWith(SCHLUESSEL_ANFANG) || schluessel.length > 100) return null;
         const schluesselHash = hash(schluessel);
         const worker = await this.store.workerZuSchluessel(schluesselHash);
-        const kopf = worker ? await this.store.kopf(worker.pid) : null;
-        if (!worker || !kopf || kopf.besitzerId !== worker.angelegtVon) return null;
+        if (!worker) return null;
+        const da = new Map((await this.store.koepfe(worker.projekte)).map((k) => [k.pid, k]));
+        const koepfe = worker.projekte.flatMap((pid) => da.get(pid) ?? []).filter((k) => k.besitzerId === worker.angelegtVon);
         const jetzt = this.uhr();
         if (jetzt - (worker.gesehenAm ?? 0) >= GESEHEN_ALLE_MS) await this.store.workerGesehen(worker.wid, jetzt);
-        return { worker, kopf, schluesselHash };
+        return { worker, koepfe, schluesselHash };
     }
 
-    private async auftrag(kopf: ProjektKopfZeile, worker: ProjektWorkerZeile, s: ProjektStueckZeile): Promise<WorkerAuftrag> {
+    private async giltNoch(schluesselHash: string): Promise<boolean> {
+        return (await this.store.workerZuSchluessel(schluesselHash)) !== null;
+    }
+
+    private async auftrag(
+        kopf: ProjektKopfZeile,
+        worker: ProjektPoolWorker,
+        s: ProjektStueckZeile,
+        mehrere: boolean,
+    ): Promise<WorkerAuftrag> {
         const pid = kopf.pid;
         const schlank = await this.store.schlank(pid);
         const eltern = new Map(schlank.map((k) => [k.nr, k.elternNr]));
@@ -1044,6 +1217,7 @@ export class ProjektWorkerDienst {
             zweck: s.zweck,
             bis: s.bis,
             projekt: kopf.titel,
+            ...(mehrere ? { pid } : {}),
             titel: je.get(s.nr)?.titel ?? '',
             einweisung: worker.einweisung,
             weg: wegNrs.map((nr) => ({ nr, titel: je.get(nr)?.titel ?? '', kurz: je.get(nr)?.kurz ?? '' })),
@@ -1070,7 +1244,7 @@ export class ProjektWorkerDienst {
         return kopf?.besitzerId === nutzerId ? kopf : null;
     }
 
-    private static sicht(w: ProjektWorkerZeile, stuecke: readonly ProjektStueckZeile[]): WorkerSicht {
+    private static sicht(w: Omit<ProjektPoolWorker, 'projekte'>, stuecke: readonly ProjektStueckZeile[]): WorkerSicht {
         return {
             wid: w.wid,
             name: w.name,
@@ -1081,7 +1255,7 @@ export class ProjektWorkerDienst {
             kann: w.kann,
             gleichzeitig: w.gleichzeitig,
             gesehenAm: w.gesehenAm,
-            stuecke: stuecke.filter((x) => x.wid === w.wid).map((x) => ({ knoten: x.nr, zweck: x.zweck, bis: x.bis })),
+            stuecke: stuecke.filter((x) => x.wid === w.wid).map(stueckSicht),
         };
     }
 
@@ -1138,6 +1312,23 @@ export class ProjektWorkerDienst {
     }
 }
 
+function stueckSicht(s: ProjektStueckZeile): WorkerStueck {
+    return { projekt: s.pid, knoten: s.nr, zweck: s.zweck, bis: s.bis };
+}
+
+/** Alle Projekte des Workers, oder nur das genannte; null = in dem arbeitet er nicht. */
+function projekteVon(wer: Wer, projekt: unknown): readonly ProjektKopfZeile[] | null {
+    if (projekt === undefined || projekt === null || projekt === '') return wer.koepfe;
+    const eins = wer.koepfe.filter((k) => k.pid === projekt);
+    return eins.length > 0 ? eins : null;
+}
+
+function projektliste(koepfe: readonly ProjektKopfZeile[]): string {
+    return koepfe.length > 0
+        ? `Your projects: ${koepfe.map((k) => `"${k.pid}" (${einzeilig(k.titel)})`).join(', ')}.`
+        : 'You are in no project yet.';
+}
+
 /** Wer ein Knoten haelt oder ein Ereignis schrieb: nie eine Nutzer-ID (UUID), also nie mit dem Besitzer verwechselbar. */
 function halter(wid: string): string {
     return HALTER_ANFANG + wid;
@@ -1173,8 +1364,20 @@ function nichtGefunden(): Nein {
     return nein('nicht_gefunden', 'No such project or worker, or it is not yours.');
 }
 
+function projektVoll(): Nein {
+    return nein('zu_viele', `A project can have at most ${MAX_WORKER_JE_PROJEKT} workers.`);
+}
+
+function fremdesProjekt(wer: Wer): Nein {
+    return nein('ungueltig', `You are not in that project. ${projektliste(wer.koepfe)}`);
+}
+
+function mehrdeutig(nr: number, koepfe: readonly ProjektKopfZeile[]): Nein {
+    return konflikt(`you hold K${nr} in ${koepfe.length} projects, say which project: ${koepfe.map((k) => `"${k.pid}"`).join(' or ')}`);
+}
+
 function schluesselUngueltig(): Nein {
-    return nein('schluessel_ungueltig', 'This key is not valid (any more). The project owner can make a new one.');
+    return nein('schluessel_ungueltig', 'This key is not valid (any more). Its owner can make a new one.');
 }
 
 function konflikt(grund: string): Nein {

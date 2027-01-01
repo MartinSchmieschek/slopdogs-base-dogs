@@ -157,7 +157,7 @@ export interface IPluginProjekte {
     ): Promise<ProjektVerwaltungsErgebnis<ProjektSicht>>;
     loesen(nutzerId: string, pid: string, kennel: string): Promise<ProjektVerwaltungsErgebnis<ProjektSicht>>;
     loeschen(nutzerId: string, pid: string, titel: string): Promise<ProjektVerwaltungsErgebnis<{ geloescht: true }>>;
-    /** Worker (Server ab 0.18.0, nicht in core): fehlt auf aelteren Servern. */
+    /** Worker (nicht in core). */
     readonly worker?: IPluginProjektWorker;
 }
 
@@ -184,8 +184,20 @@ export interface ProjektWorkerSicht {
     readonly stuecke: readonly ProjektWorkerStueck[];
 }
 
+export interface ProjektWorkerProjekt {
+    readonly pid: string;
+    readonly titel: string;
+}
+
+/** Ein Worker im Pool seines Besitzers, mit den Projekten, in denen er arbeitet. */
+export interface ProjektWorkerPoolSicht extends ProjektWorkerSicht {
+    readonly projekte: readonly ProjektWorkerProjekt[];
+}
+
 /** Ein Stueck, das ein Worker gerade in der Hand hat. */
 export interface ProjektWorkerStueck {
+    /** pid */
+    readonly projekt: string;
     readonly knoten: number;
     readonly zweck: ProjektWorkerRolle;
     readonly bis: number;
@@ -212,6 +224,8 @@ export interface ProjektWorkerAuftrag {
     readonly zweck: ProjektWorkerRolle;
     readonly bis: number;
     readonly projekt: string;
+    /** Nur, wenn der Worker in mehreren Projekten arbeitet: dann gehoert sie beim Abliefern dazu. */
+    readonly pid?: string;
     readonly titel: string;
     readonly einweisung: string;
     /** Von oben nach unten: der Weg vom Ziel bis zu dieser Aufgabe. */
@@ -233,25 +247,37 @@ export interface ProjektWorkerAuftrag {
 }
 
 /**
- * Worker eines Projekts. Die Regeln (wer darf, wem gehoert ein Stueck, Fristen) rechnet der Server unter seiner Sperre. Oben die
- * Verwaltung durch den Projekt-Besitzer; unten die Aufrufe eines Workers, der nur seinen Schluessel hat.
+ * Der Worker-Pool eines Nutzers. Jeder Worker gehoert dem, der ihn eintraegt; dessen Projekte waehlen daraus. Oben die Verwaltung
+ * durch den Besitzer; unten die Aufrufe eines Workers, der nur seinen Schluessel hat. `projekt` (pid) braucht er nur, wenn er in
+ * mehreren Projekten arbeitet und es sonst nicht eindeutig ist.
  */
 export interface IPluginProjektWorker {
+    pool(nutzerId: string): Promise<ProjektWorkerErgebnis<{ readonly worker: readonly ProjektWorkerPoolSicht[] }>>;
+    /**
+     * `eingabe.projekte` = gleich in diese Projekte (pids); die Antwort nennt die, in denen es geklappt hat. Der Schluessel steht nur
+     * in dieser Antwort und gilt, bis der Worker entfernt oder der Schluessel ersetzt wird.
+     */
+    eintragen(
+        nutzerId: string,
+        eingabe: unknown,
+    ): Promise<ProjektWorkerErgebnis<{ wid: string; schluessel: string; projekte: readonly string[] }>>;
+    aendern(nutzerId: string, wid: string, eingabe: unknown): Promise<ProjektWorkerErgebnis<{ geaendert: true }>>;
+    neuerSchluessel(nutzerId: string, wid: string): Promise<ProjektWorkerErgebnis<{ schluessel: string }>>;
+    entfernen(nutzerId: string, wid: string): Promise<ProjektWorkerErgebnis<{ entfernt: true }>>;
+
     liste(nutzerId: string, pid: string): Promise<ProjektWorkerErgebnis<ProjektWorkerUebersicht>>;
-    /** Der Schluessel steht nur in dieser Antwort und gilt, bis der Worker entfernt oder der Schluessel ersetzt wird. */
-    eintragen(nutzerId: string, pid: string, eingabe: unknown): Promise<ProjektWorkerErgebnis<{ wid: string; schluessel: string }>>;
-    aendern(nutzerId: string, pid: string, wid: string, eingabe: unknown): Promise<ProjektWorkerErgebnis<{ geaendert: true }>>;
-    neuerSchluessel(nutzerId: string, pid: string, wid: string): Promise<ProjektWorkerErgebnis<{ schluessel: string }>>;
-    entfernen(nutzerId: string, pid: string, wid: string): Promise<ProjektWorkerErgebnis<{ entfernt: true }>>;
+    zuordnen(nutzerId: string, pid: string, wid: string): Promise<ProjektWorkerErgebnis<{ zugeordnet: true }>>;
+    herausnehmen(nutzerId: string, pid: string, wid: string): Promise<ProjektWorkerErgebnis<{ herausgenommen: true }>>;
 
     /** `knoten` = ein gehaltenes Stueck noch einmal; `warten` = so viele ms offen halten, bis etwas da ist. */
     naechste(
         schluessel: string,
-        wunsch?: { readonly knoten?: number; readonly warten?: number; readonly signal?: AbortSignal },
+        wunsch?: { readonly knoten?: number; readonly projekt?: string; readonly warten?: number; readonly signal?: AbortSignal },
     ): Promise<ProjektWorkerErgebnis<ProjektWorkerAuftrag | null>>;
     haelt(schluessel: string): Promise<ProjektWorkerErgebnis<readonly ProjektWorkerStueck[]>>;
-    verlaengern(schluessel: string, knoten?: number): Promise<ProjektWorkerErgebnis<{ bis: number }>>;
-    zurueckgeben(schluessel: string, knoten?: number): Promise<ProjektWorkerErgebnis<{ zurueckgegeben: number }>>;
+    projekte(schluessel: string): Promise<ProjektWorkerErgebnis<readonly ProjektWorkerProjekt[]>>;
+    verlaengern(schluessel: string, knoten?: number, projekt?: string): Promise<ProjektWorkerErgebnis<{ bis: number }>>;
+    zurueckgeben(schluessel: string, knoten?: number, projekt?: string): Promise<ProjektWorkerErgebnis<{ zurueckgegeben: number }>>;
     liefern(schluessel: string, eingabe: unknown): Promise<ProjektWorkerErgebnis<{ knoten: number; status: string }>>;
     lesen(schluessel: string, anfrage: unknown): Promise<ProjektWorkerErgebnis<unknown>>;
 }

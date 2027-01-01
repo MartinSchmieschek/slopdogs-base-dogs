@@ -86,6 +86,7 @@ const ERGEBNIS: Readonly<Record<string, string>> = Object.assign({}, ...Object.v
 const WEITER = { type: 'integer', description: 'to continue: the value from fortsetzung in the last answer' };
 
 const WARTEN_MAX_S = 45;
+const PROJEKT = { type: 'string', description: 'only if you work in several projects: the project id as given by fetch_work' };
 const STUECK = { type: 'integer', description: 'the number K… of a piece you hold; needed if you hold more than one' };
 /** Manche Modelle verpacken alles noch einmal in `arguments`, auch als JSON-Text. Kein Werkzeug hat ein Feld, das so heisst. */
 function auspacken(args: unknown): Args {
@@ -122,6 +123,15 @@ const alsListe = (wert: unknown): readonly unknown[] => {
     return [wert];
 };
 
+/** Nur, was wie ein Projekt aussieht: schwache Modelle fuellen Felder mit "", null oder dem Titel. */
+const projektAus = (args: Args): string | undefined =>
+    typeof args.project === 'string' && args.project.trim() ? args.project.trim() : undefined;
+
+const mitProjekt = (args: Args): { projekt?: string } => {
+    const projekt = projektAus(args);
+    return projekt ? { projekt } : {};
+};
+
 /** `task` steht da, ist aber keine Nummer: nicht raten, sonst trifft es ein anderes Stueck. */
 const keineNummer = (args: Args): Antwort | null =>
     args.task == null || (zahl(args.task) ?? 0) > 0 ? null : ungueltig('task must be a whole number, for example 7 for K7.');
@@ -132,12 +142,13 @@ const WERKZEUGE: readonly Werkzeug[] = [
     {
         name: 'fetch_work',
         description:
-            'Fetches your next piece of work from the project: what to do, the way from the goal down to it, answered questions and earlier results. ' +
-            'It is yours until the time given in the answer. How many pieces you may hold at once is set by the project owner: with one, you get the same ' +
+            'Fetches your next piece of work from your projects: what to do, the way from the goal down to it, answered questions and earlier results. ' +
+            'It is yours until the time given in the answer. How many pieces you may hold at once is set by your owner: with one, you get the same ' +
             'piece again until you hand it in; with more, every call brings a new one, so give each to its own helper. ' +
             'With task you get a piece you hold once more. With wait the call stays open until there is work.',
         inputSchema: schema({
             task: { type: 'integer', description: 'show a piece you already hold again' },
+            project: { type: 'string', description: 'only work from this project (its id); leave it out for all your projects' },
             wait: {
                 type: 'integer',
                 minimum: 0,
@@ -154,8 +165,16 @@ const WERKZEUGE: readonly Werkzeug[] = [
             // Schwache Modelle erfinden beim ersten Aufruf eine Nummer: wer nichts haelt, meint "neue Arbeit".
             const halten = knoten ? await w.haelt(s) : null;
             const wieder = halten?.ok && halten.daten.length === 0 ? undefined : knoten;
-            const e = await w.naechste(s, { ...(wieder ? { knoten: wieder } : {}), ...(warten ? { warten } : {}), signal });
+            const e = await w.naechste(s, {
+                ...(wieder ? { knoten: wieder } : {}),
+                ...mitProjekt(args),
+                ...(warten ? { warten } : {}),
+                signal,
+            });
             if (!e.ok || e.daten) return text(e, (a) => auftragAlsText(a!));
+            const projekte = await w.projekte(s);
+            if (projekte.ok && projekte.daten.length === 0)
+                return { text: 'You are in no project yet. Your owner has to add you to one. Stop here.', fehler: false };
             return text(await w.haelt(s), (l) =>
                 l.length
                     ? `Nothing new for you. You still hold ${l.map((x) => `K${x.knoten}`).join(', ')}: hand them in, or call fetch_work with task to see one again.`
@@ -171,6 +190,7 @@ const WERKZEUGE: readonly Werkzeug[] = [
         inputSchema: schema(
             {
                 task: { type: 'integer', description: 'the number K… of the piece you hold' },
+                project: PROJEKT,
                 result: { type: 'string', enum: Object.keys(ERGEBNIS) },
                 report: {
                     type: 'string',
@@ -235,6 +255,7 @@ const WERKZEUGE: readonly Werkzeug[] = [
             return text(
                 await w.liefern(s, {
                     knoten: zahl(args.task) ?? args.task,
+                    ...mitProjekt(args),
                     ergebnis,
                     befund,
                     ...(fragen.length
@@ -256,16 +277,18 @@ const WERKZEUGE: readonly Werkzeug[] = [
     {
         name: 'extend_work',
         description: 'Keeps a piece you hold for longer. Call it when the work takes longer than the time given by fetch_work.',
-        inputSchema: schema({ task: STUECK }),
+        inputSchema: schema({ task: STUECK, project: PROJEKT }),
         tun: async (w, s, args) =>
-            keineNummer(args) ?? text(await w.verlaengern(s, zahl(args.task)), (d) => `Yours until ${new Date(d.bis).toISOString()}.`),
+            keineNummer(args) ??
+            text(await w.verlaengern(s, zahl(args.task), projektAus(args)), (d) => `Yours until ${new Date(d.bis).toISOString()}.`),
     },
     {
         name: 'return_work',
         description: 'Gives a piece you hold back without a result, so that another worker can take it.',
-        inputSchema: schema({ task: STUECK }),
+        inputSchema: schema({ task: STUECK, project: PROJEKT }),
         tun: async (w, s, args) =>
-            keineNummer(args) ?? text(await w.zurueckgeben(s, zahl(args.task)), (d) => `K${d.zurueckgegeben} given back.`),
+            keineNummer(args) ??
+            text(await w.zurueckgeben(s, zahl(args.task), projektAus(args)), (d) => `K${d.zurueckgegeben} given back.`),
     },
     {
         name: 'read_project',
@@ -275,6 +298,7 @@ const WERKZEUGE: readonly Werkzeug[] = [
             '(titel = title, kurz = summary, befund = report, bereich = area, aufgabe = task, frage = question, entscheidung = decision, modell = model that did it, stufe = lowest worker level 1 to 3, braucht = needs).',
         inputSchema: schema({
             view: { type: 'string', enum: Object.keys(ANSICHT) },
+            project: PROJEKT,
             task: { type: 'integer', description: 'the number K… of an entry' },
             waiting_on: { type: 'string', enum: ['person', 'worker'] },
             depth: { type: 'integer' },
@@ -287,7 +311,7 @@ const WERKZEUGE: readonly Werkzeug[] = [
             const view = args.view ?? 'overview';
             if (typeof view !== 'string' || !Object.hasOwn(ANSICHT, view))
                 return ungueltig(`view must be one of ${Object.keys(ANSICHT).join(', ')}.`);
-            const anfrage: Record<string, unknown> = { ansicht: ANSICHT[view] };
+            const anfrage: Record<string, unknown> = { ansicht: ANSICHT[view], ...mitProjekt(args) };
             if (args.waiting_on != null) anfrage.auf = args.waiting_on === 'person' ? 'mensch' : args.waiting_on;
             for (const [von, nach] of LESEFELDER) if (args[von] != null) anfrage[nach] = args[von];
             return text(await w.lesen(s, anfrage), (d) => alsProjekttext(JSON.stringify(d, null, 1)));
@@ -344,7 +368,7 @@ export class ProjektWorkerMcp {
             return rpc(id, { content: [{ type: 'text', text: e.text }], ...(e.fehler ? { isError: true } : {}) });
         }
         // Ein billiger Lesezugriff prueft den Schluessel: wer entfernt ist, soll das schon beim Verbinden sehen.
-        const da = await worker.lesen(schluessel, { ansicht: 'verlauf', n: 1 });
+        const da = await worker.projekte(schluessel);
         if (!da.ok && da.fehler === 'schluessel_ungueltig') return ohneSchluessel(id);
         switch (method) {
             case 'initialize':
@@ -353,7 +377,7 @@ export class ProjektWorkerMcp {
                     capabilities: { tools: {} },
                     serverInfo: { name: 'slopdogs-worker', version: '1' },
                     instructions:
-                        'You are a worker in one project. Fetch work with fetch_work, do it, hand it in with deliver_work, and repeat until there is ' +
+                        'You are a worker. Fetch work with fetch_work, do it, hand it in with deliver_work, and repeat until there is ' +
                         'nothing left. If only a person can decide something, hand in "questions" instead of guessing.',
                 });
             case 'ping':
@@ -379,7 +403,7 @@ function rpcFehler(status: number, id: string | number | null, code: number, mes
 }
 
 function ohneSchluessel(id: string | number | null): ProjektPluginAntwort {
-    return rpcFehler(401, id, -32001, 'The worker key is missing or not valid (any more). The project owner can make a new one.');
+    return rpcFehler(401, id, -32001, 'The worker key is missing or not valid (any more). Its owner can make a new one.');
 }
 
 function zuViele(): ProjektPluginAntwort {

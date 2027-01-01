@@ -10,12 +10,15 @@
 //   p:<pid>:e:<block>     Ereignisse ohne Langtext  p:<pid>:et:<nr>:<teil>   ihr Langtext   p:<pid>:ev:<nr>  Versionen
 //   p:<pid>:i:<nr>:<seite> Verzeichnis: welche Ereignisse (Nummer, Art) ein Knoten hat
 //   p:<pid>:zug           Bindungen                 p:<pid>:st               was die Worker in der Hand haben
-//   p:<pid>:wl            Worker-IDs                p:<pid>:w:<wid>          ein Worker
-//   z:<kennel>  b:<besitzer>  l:<0-f>  h:<hash>  wi:<wid>  g:<wid>
-//                         Verzeichnisse: Bindungen je Kennel, Projekte je Besitzer, Projekte mit Lauscher, Worker je Schluessel
+//   p:<pid>:wl            IDs der Worker, die hier arbeiten
+//   w:<wid>               ein Worker mit seinen Projekten; er gehoert seinem Besitzer, nicht einem Projekt
+//   g:<wid>               wann er sich zuletzt gemeldet hat
+//   z:<kennel>  b:<besitzer>  wb:<besitzer>  l:<0-f>  h:<hash>
+//   umzug  umzug:<pid>    was aus den frueheren Tabellen uebernommen ist (ProjektUmzug)
+//                         Verzeichnisse: Bindungen je Kennel, Projekte und Worker je Besitzer, Projekte mit Lauscher, Worker je Schluessel
 //
 // Gleichzeitigkeit: jede Aenderung eines Projekts sperrt zuerst `a:<pid>`; wer ein Verzeichnis aendert, sperrt es danach.
-// Die Sperren werden nur aufsteigend genommen (a < k < n < s) — das prueft der Speicher, ein Deadlock ist so ausgeschlossen.
+// Die Sperren werden nur aufsteigend genommen (a < k < n < s; `n` = Projekte und Worker eines Besitzers) — das prueft der Speicher, ein Deadlock ist so ausgeschlossen.
 import { createHash } from 'node:crypto';
 import type { IPluginSpeicherLeser, IPluginSpeicherTx, IPluginTransaktionsSpeicher } from '../host';
 import {
@@ -40,6 +43,7 @@ import {
     type ProjektKopfZeile,
     type ProjektLauscherFaellig,
     type ProjektNrVerweis,
+    type ProjektPoolWorker,
     type ProjektStueckZeile,
     type ProjektTxLeser,
     type ProjektWorkerNeu,
@@ -67,7 +71,9 @@ type Ereignis = Omit<ProjektEreignisZeile, 'pid' | 'text' | 'versionen'> & {
     readonly mitVersionen: boolean;
 };
 type Zugang = Omit<ProjektZugangZeile, 'pid'>;
-type Worker = Omit<ProjektWorkerZeile, 'pid' | 'gesehenAm'> & { readonly schluesselHash: string };
+type Worker = Omit<ProjektPoolWorker, 'gesehenAm'> & { readonly schluesselHash: string };
+/** true = das Projekt ist uebernommen; sonst wer es gerade uebernimmt, und bis wann. */
+type Umzugsmarke = true | { readonly ich: string; readonly bis: number };
 type KennelEintrag = { readonly pid: string; readonly art: ProjektZugangArt };
 
 const BLOCK = 16;
@@ -78,6 +84,8 @@ const VERZEICHNIS_BIS_KNOTEN = 200;
 /** So viele Ereignis-Bloecke auf einmal beim Rueckwaertslesen; verdoppelt sich je Runde. */
 const RUECKWAERTS_START = 4;
 const MAX_TIEFE = 200;
+/** So viele Werte schreibt `uebernehme` je Transaktion. */
+const UMZUG_STAPEL = 100;
 const LAUSCHER_FAECHER = [...'0123456789abcdef'];
 
 /** Ohne diese Felder. */
@@ -104,14 +112,16 @@ class Schluessel {
     static zugaenge = (pid: string): string => `${Schluessel.projekt(pid)}zug`;
     static stuecke = (pid: string): string => `${Schluessel.projekt(pid)}st`;
     static workerListe = (pid: string): string => `${Schluessel.projekt(pid)}wl`;
-    static worker = (pid: string, wid: string): string => `${Schluessel.projekt(pid)}w:${Schluessel.teil(wid)}`;
     static projekt = (pid: string): string => `p:${Schluessel.teil(pid)}:`;
     static kennel = (kennelId: string): string => `z:${Schluessel.teil(kennelId)}`;
     static besitzer = (besitzerId: string): string => `b:${Schluessel.teil(besitzerId)}`;
     static lauscher = (pid: string): string => `l:${createHash('sha256').update(pid).digest('hex')[0]}`;
     static schluesselHash = (hash: string): string => `h:${Schluessel.teil(hash)}`;
-    static workerProjekt = (wid: string): string => `wi:${Schluessel.teil(wid)}`;
+    static worker = (wid: string): string => `w:${Schluessel.teil(wid)}`;
+    static pool = (besitzerId: string): string => `wb:${Schluessel.teil(besitzerId)}`;
     static gesehen = (wid: string): string => `g:${Schluessel.teil(wid)}`;
+
+    static umzug = (pid: string): string => `umzug:${Schluessel.teil(pid)}`;
 
     static sperreProjekt = (pid: string): string => `a:${Schluessel.teil(pid)}`;
     static sperreKennel = (kennelId: string): string => `k:${Schluessel.teil(kennelId)}`;
@@ -744,12 +754,12 @@ export class PluginProjektStore implements IProjektStore {
             const sperren = zugaenge.map((z) => Schluessel.sperreKennel(z.kennelId)).sort(PluginProjektStore.vergleiche);
             for (const s of sperren) await p.tx.sperre(s);
             for (const z of zugaenge)
-                await PluginProjektStore.ausListe<KennelEintrag>(p, Schluessel.kennel(z.kennelId), (e) => e.pid === pid);
+                await PluginProjektStore.ausListe<KennelEintrag>(p.arbeit, Schluessel.kennel(z.kennelId), (e) => e.pid === pid);
             await p.tx.sperre(Schluessel.sperreBesitzer(p.kopf.besitzerId));
-            await PluginProjektStore.ausListe<string>(p, Schluessel.besitzer(p.kopf.besitzerId), (x) => x === pid);
+            await PluginProjektStore.ausListe<string>(p.arbeit, Schluessel.besitzer(p.kopf.besitzerId), (x) => x === pid);
             if (zugaenge.some((z) => z.art === 'lauscher')) await PluginProjektStore.lauscherVerzeichnis(p, false);
             for (const wid of (await p.arbeit.hole<readonly string[]>(Schluessel.workerListe(pid))) ?? []) {
-                await PluginProjektStore.workerVergessen(p, wid);
+                await PluginProjektStore.projektAmWorker(p, wid, false);
             }
             p.arbeit.entferne(Schluessel.kopf(pid));
             await p.arbeit.schreibe();
@@ -761,19 +771,51 @@ export class PluginProjektStore implements IProjektStore {
     // ------------------------------------------------------------------ Uebernehmen
 
     /**
-     * Ein Projekt aus einer anderen Ablage uebernehmen. Knoten und Ereignisse zuerst und einzeln: ohne Kopf sieht sie niemand, ein
-     * abgebrochener Versuch wird beim naechsten ueberschrieben. Dann Kopf, Bindungen und Verzeichnisse in einer Transaktion —
-     * erst damit gibt es das Projekt hier. 'vorhanden' = schon uebernommen, nichts geaendert.
+     * Ein Projekt zum Uebernehmen reservieren. `ich` = Kennung dieses Versuchs; sie gilt `fristMs`, jedes Schreiben in `uebernehme`
+     * verlaengert sie. 'fertig' = schon uebernommen (auch, wenn es inzwischen geloescht ist).
      */
-    async uebernehme(abzug: ProjektAbzug): Promise<'uebernommen' | 'vorhanden'> {
-        const { kopf, zugaenge } = abzug;
-        const pid = kopf.pid;
-        if (await this.kopf(pid)) return 'vorhanden';
-        for (const [schluessel, wert] of ProjektBestand.ausAbzug(abzug)) await this.speicher.set(schluessel, wert);
-
+    async reserviere(pid: string, ich: string, fristMs: number): Promise<'meins' | 'besetzt' | 'fertig'> {
         return this.speicher.transaktion([Schluessel.sperreProjekt(pid)], async (tx) => {
+            const marke = (await tx.viele([Schluessel.umzug(pid)])).get(Schluessel.umzug(pid)) as Umzugsmarke | undefined;
+            if (marke === true) return 'fertig';
+            if (marke && marke.bis > this.uhr()) return 'besetzt';
+            await tx.set(Schluessel.umzug(pid), { ich, bis: this.uhr() + fristMs } satisfies Umzugsmarke);
+            return 'meins';
+        });
+    }
+
+    /** Die Reservierung zurueckgeben: der naechste Versuch darf sofort. */
+    async gibFrei(pid: string, ich: string): Promise<void> {
+        await this.speicher.transaktion([Schluessel.sperreProjekt(pid)], async (tx) => {
+            if (await PluginProjektStore.reserviertVon(tx, pid, ich)) await tx.delete(Schluessel.umzug(pid));
+        });
+    }
+
+    /**
+     * Ein reserviertes Projekt aus einer anderen Ablage uebernehmen; null = dort gibt es keins. Knoten und Ereignisse zuerst,
+     * stapelweise: ohne Kopf sieht sie niemand. Dann Kopf, Bindungen, Verzeichnisse und die Marke in einer Transaktion: erst damit
+     * gibt es das Projekt hier, und nie ohne die Marke. Jede Transaktion prueft die Reservierung; false = ein anderer hat sie.
+     */
+    async uebernehme(pid: string, abzug: ProjektAbzug | null, ich: string, fristMs: number): Promise<boolean> {
+        const werte = abzug ? [...ProjektBestand.ausAbzug(abzug)] : [];
+        for (let i = 0; i < werte.length; i += UMZUG_STAPEL) {
+            const noch = await this.speicher.transaktion([Schluessel.sperreProjekt(pid)], async (tx) => {
+                if (!(await PluginProjektStore.reserviertVon(tx, pid, ich))) return false;
+                for (const [schluessel, wert] of werte.slice(i, i + UMZUG_STAPEL)) await tx.set(schluessel, wert);
+                await tx.set(Schluessel.umzug(pid), { ich, bis: this.uhr() + fristMs } satisfies Umzugsmarke);
+                return true;
+            });
+            if (!noch) return false;
+        }
+        return this.speicher.transaktion([Schluessel.sperreProjekt(pid)], async (tx) => {
+            if (!(await PluginProjektStore.reserviertVon(tx, pid, ich))) return false;
             const arbeit = new Arbeit(tx, tx);
-            if (await arbeit.hole(Schluessel.kopf(pid))) return 'vorhanden';
+            arbeit.setze(Schluessel.umzug(pid), true satisfies Umzugsmarke);
+            if (!abzug) {
+                await arbeit.schreibe();
+                return true;
+            }
+            const { kopf, zugaenge } = abzug;
             const dazu = async <T>(schluessel: string, eintrag: T, gleich: (x: T) => boolean): Promise<void> => {
                 const liste = (await arbeit.hole<readonly T[]>(schluessel)) ?? [];
                 arbeit.setze(schluessel, [...liste.filter((x) => !gleich(x)), eintrag]);
@@ -801,7 +843,7 @@ export class PluginProjektStore implements IProjektStore {
                 projektEreignisse: abzug.ereignisse.filter((e) => e.knotenNr === 0).length,
             } satisfies Kopf);
             await arbeit.schreibe();
-            return 'uebernommen';
+            return true;
         });
     }
 
@@ -811,44 +853,40 @@ export class PluginProjektStore implements IProjektStore {
         return PluginProjektStore.alleWorker(new Arbeit(this.speicher), pid);
     }
 
-    async workerZuSchluessel(schluesselHash: string): Promise<ProjektWorkerZeile | null> {
+    async poolVon(besitzerId: string): Promise<ProjektPoolWorker[]> {
         const arbeit = new Arbeit(this.speicher);
-        const ort = await arbeit.hole<{ pid: string; wid: string }>(Schluessel.schluesselHash(schluesselHash));
-        return ort ? PluginProjektStore.einWorker(arbeit, ort.pid, ort.wid, schluesselHash) : null;
+        return PluginProjektStore.ausPool(arbeit, (await arbeit.hole<readonly string[]>(Schluessel.pool(besitzerId))) ?? []);
+    }
+
+    async workerZuSchluessel(schluesselHash: string): Promise<ProjektPoolWorker | null> {
+        const arbeit = new Arbeit(this.speicher);
+        const wid = await arbeit.hole<string>(Schluessel.schluesselHash(schluesselHash));
+        return wid ? PluginProjektStore.einer(arbeit, wid, schluesselHash) : null;
     }
 
     async stueckeVon(pid: string): Promise<ProjektStueckZeile[]> {
         return PluginProjektStore.stuecke(new Arbeit(this.speicher), pid);
     }
 
-    async workerAnlegen(
-        neu: ProjektWorkerNeu,
-        hoechstens: number,
-        ereignis: KopfEreignis,
-    ): Promise<'angelegt' | 'zu_viele' | 'nicht_gefunden'> {
-        return this.amProjekt<'angelegt' | 'zu_viele' | 'nicht_gefunden'>(neu.pid, 'nicht_gefunden', async (p) => {
-            const liste = (await p.arbeit.hole<readonly string[]>(Schluessel.workerListe(neu.pid))) ?? [];
-            if (liste.length >= hoechstens) throw new Rueckroll('zu_viele');
-            const { pid, ...rest } = neu;
-            const worker: Worker = { ...rest, angelegtAm: p.jetzt };
-            p.arbeit.setze(Schluessel.worker(pid, neu.wid), worker);
-            p.arbeit.setze(Schluessel.workerListe(pid), [...liste, neu.wid]);
-            p.arbeit.setze(Schluessel.schluesselHash(neu.schluesselHash), { pid, wid: neu.wid });
-            p.arbeit.setze(Schluessel.workerProjekt(neu.wid), pid);
-            await p.ereignis(ereignis);
+    async workerAnlegen(neu: ProjektWorkerNeu, hoechstens: number): Promise<'angelegt' | 'zu_viele'> {
+        return this.amPool(neu.angelegtVon, async (arbeit) => {
+            const liste = (await arbeit.hole<readonly string[]>(Schluessel.pool(neu.angelegtVon))) ?? [];
+            if (liste.length >= hoechstens) return 'zu_viele';
+            arbeit.setze(Schluessel.worker(neu.wid), { ...neu, angelegtAm: this.uhr(), projekte: [] } satisfies Worker);
+            arbeit.setze(Schluessel.pool(neu.angelegtVon), [...liste, neu.wid]);
+            arbeit.setze(Schluessel.schluesselHash(neu.schluesselHash), neu.wid);
             return 'angelegt';
         });
     }
 
     async workerAendern(
-        pid: string,
+        besitzerId: string,
         wid: string,
         felder: Parameters<IProjektStore['workerAendern']>[2],
-        ereignis: KopfEreignis,
-    ): Promise<boolean> {
-        return this.amProjekt(pid, false, async (p) => {
-            const alt = await p.arbeit.hole<Worker>(Schluessel.worker(pid, wid));
-            if (!alt) throw new Rueckroll(false);
+    ): Promise<ProjektPoolWorker | null> {
+        return this.amPool(besitzerId, async (arbeit) => {
+            const alt = await arbeit.hole<Worker>(Schluessel.worker(wid));
+            if (alt?.angelegtVon !== besitzerId) return null;
             const neu: Worker = {
                 ...alt,
                 name: felder.name ?? alt.name,
@@ -860,25 +898,56 @@ export class PluginProjektStore implements IProjektStore {
                 gleichzeitig: felder.gleichzeitig ?? alt.gleichzeitig,
                 schluesselHash: felder.schluesselHash ?? alt.schluesselHash,
             };
-            p.arbeit.setze(Schluessel.worker(pid, wid), neu);
+            arbeit.setze(Schluessel.worker(wid), neu);
             if (neu.schluesselHash !== alt.schluesselHash) {
-                p.arbeit.entferne(Schluessel.schluesselHash(alt.schluesselHash));
-                p.arbeit.setze(Schluessel.schluesselHash(neu.schluesselHash), { pid, wid });
+                arbeit.entferne(Schluessel.schluesselHash(alt.schluesselHash));
+                arbeit.setze(Schluessel.schluesselHash(neu.schluesselHash), wid);
             }
-            await p.ereignis(ereignis);
-            return true;
+            return PluginProjektStore.einer(arbeit, wid);
         });
     }
 
-    async workerEntfernen(pid: string, wid: string, ereignis: KopfEreignis): Promise<boolean> {
+    async workerEntfernen(besitzerId: string, wid: string): Promise<ProjektPoolWorker | null> {
+        return this.amPool(besitzerId, async (arbeit) => {
+            const alt = await arbeit.hole<Worker>(Schluessel.worker(wid));
+            if (alt?.angelegtVon !== besitzerId) return null;
+            const war = await PluginProjektStore.einer(arbeit, wid);
+            arbeit.entferne(Schluessel.schluesselHash(alt.schluesselHash));
+            arbeit.entferne(Schluessel.worker(wid));
+            arbeit.entferne(Schluessel.gesehen(wid));
+            await PluginProjektStore.ausListe<string>(arbeit, Schluessel.pool(besitzerId), (x) => x === wid);
+            return war;
+        });
+    }
+
+    async workerZuordnen(
+        pid: string,
+        wid: string,
+        hoechstens: number,
+        ereignis: KopfEreignis,
+    ): Promise<'zugeordnet' | 'vorhanden' | 'zu_viele' | 'nicht_gefunden'> {
+        return this.amProjekt<'zugeordnet' | 'vorhanden' | 'zu_viele' | 'nicht_gefunden'>(pid, 'nicht_gefunden', async (p) => {
+            await p.tx.sperre(Schluessel.sperreBesitzer(p.kopf.besitzerId));
+            const worker = await p.arbeit.hole<Worker>(Schluessel.worker(wid));
+            if (worker?.angelegtVon !== p.kopf.besitzerId) throw new Rueckroll('nicht_gefunden');
+            // Nur die, die es noch gibt: ein Abbruch beim Entfernen kann einen Verweis stehen lassen.
+            const liste = (await PluginProjektStore.alleWorker(p.arbeit, pid)).map((w) => w.wid);
+            if (liste.includes(wid)) throw new Rueckroll('vorhanden');
+            if (liste.length >= hoechstens) throw new Rueckroll('zu_viele');
+            p.arbeit.setze(Schluessel.workerListe(pid), [...liste, wid]);
+            await PluginProjektStore.projektAmWorker(p, wid, true);
+            await p.ereignis(ereignis);
+            return 'zugeordnet';
+        });
+    }
+
+    async workerHerausnehmen(pid: string, wid: string, ereignis: KopfEreignis): Promise<boolean> {
         return this.amProjekt(pid, false, async (p) => {
             const liste = (await p.arbeit.hole<readonly string[]>(Schluessel.workerListe(pid))) ?? [];
             if (!liste.includes(wid)) throw new Rueckroll(false);
-            await PluginProjektStore.workerVergessen(p, wid);
-            p.arbeit.setze(
-                Schluessel.workerListe(pid),
-                liste.filter((x) => x !== wid),
-            );
+            await p.tx.sperre(Schluessel.sperreBesitzer(p.kopf.besitzerId));
+            await PluginProjektStore.projektAmWorker(p, wid, false);
+            await PluginProjektStore.ausListe<string>(p.arbeit, Schluessel.workerListe(pid), (x) => x === wid);
             await p.ereignis(ereignis);
             return true;
         });
@@ -886,7 +955,7 @@ export class PluginProjektStore implements IProjektStore {
 
     async workerGesehen(wid: string, jetzt: number): Promise<void> {
         // Ohne Sperre: ein Zeitstempel in einem eigenen Schluessel, der letzte gewinnt.
-        if (await this.speicher.get(Schluessel.workerProjekt(wid))) await this.speicher.set(Schluessel.gesehen(wid), jetzt);
+        if (await this.speicher.get(Schluessel.worker(wid))) await this.speicher.set(Schluessel.gesehen(wid), jetzt);
     }
 
     // ------------------------------------------------------------------ intern
@@ -909,6 +978,16 @@ export class PluginProjektStore implements IProjektStore {
         }
     }
 
+    /** Eine Aenderung am Pool eines Besitzers, unter derselben Sperre wie die Liste seiner Projekte. */
+    private amPool<T>(besitzerId: string, lauf: (arbeit: Arbeit) => Promise<T>): Promise<T> {
+        return this.speicher.transaktion([Schluessel.sperreBesitzer(besitzerId)], async (tx) => {
+            const arbeit = new Arbeit(tx, tx);
+            const ergebnis = await lauf(arbeit);
+            await arbeit.schreibe();
+            return ergebnis;
+        });
+    }
+
     private async zugangEntfernen(
         pid: string,
         kennelId: string,
@@ -922,7 +1001,7 @@ export class PluginProjektStore implements IProjektStore {
             const rest = zugaenge.filter((z) => z !== weg);
             p.setzeZugaenge(rest);
             await p.tx.sperre(Schluessel.sperreKennel(kennelId));
-            await PluginProjektStore.ausListe<KennelEintrag>(p, Schluessel.kennel(kennelId), (e) => e.pid === pid);
+            await PluginProjektStore.ausListe<KennelEintrag>(p.arbeit, Schluessel.kennel(kennelId), (e) => e.pid === pid);
             if (weg.art === 'lauscher' && !rest.some((z) => z.art === 'lauscher')) await PluginProjektStore.lauscherVerzeichnis(p, false);
             if (ereignis) await p.ereignis(ereignis);
             return true;
@@ -964,26 +1043,30 @@ export class PluginProjektStore implements IProjektStore {
     private static async lauscherVerzeichnis(p: ProjektArbeit, eintragen: boolean): Promise<void> {
         const pid = p.kopf.pid;
         await p.tx.sperre(Schluessel.sperreLauscher(pid));
-        await PluginProjektStore.ausListe<string>(p, Schluessel.lauscher(pid), (x) => x === pid);
+        await PluginProjektStore.ausListe<string>(p.arbeit, Schluessel.lauscher(pid), (x) => x === pid);
         if (eintragen) {
             const liste = (await p.arbeit.hole<readonly string[]>(Schluessel.lauscher(pid))) ?? [];
             p.arbeit.setze(Schluessel.lauscher(pid), [...liste, pid]);
         }
     }
 
-    private static async ausListe<T>(p: ProjektArbeit, schluessel: string, weg: (x: T) => boolean): Promise<void> {
-        const rest = ((await p.arbeit.hole<readonly T[]>(schluessel)) ?? []).filter((x) => !weg(x));
-        if (rest.length > 0) p.arbeit.setze(schluessel, rest);
-        else p.arbeit.entferne(schluessel);
+    private static async ausListe<T>(arbeit: Arbeit, schluessel: string, weg: (x: T) => boolean): Promise<void> {
+        const rest = ((await arbeit.hole<readonly T[]>(schluessel)) ?? []).filter((x) => !weg(x));
+        if (rest.length > 0) arbeit.setze(schluessel, rest);
+        else arbeit.entferne(schluessel);
     }
 
-    private static async workerVergessen(p: ProjektArbeit, wid: string): Promise<void> {
-        const schluessel = Schluessel.worker(p.kopf.pid, wid);
-        const worker = await p.arbeit.hole<Worker>(schluessel);
-        if (worker) p.arbeit.entferne(Schluessel.schluesselHash(worker.schluesselHash));
-        p.arbeit.entferne(schluessel);
-        p.arbeit.entferne(Schluessel.workerProjekt(wid));
-        p.arbeit.entferne(Schluessel.gesehen(wid));
+    /** Das Projekt beim Worker ein- oder austragen; nur unter der Sperre des Besitzers. */
+    private static async projektAmWorker(p: ProjektArbeit, wid: string, dabei: boolean): Promise<void> {
+        const worker = await p.arbeit.hole<Worker>(Schluessel.worker(wid));
+        if (!worker) return;
+        const andere = worker.projekte.filter((pid) => pid !== p.kopf.pid);
+        p.arbeit.setze(Schluessel.worker(wid), { ...worker, projekte: dabei ? [...andere, p.kopf.pid] : andere } satisfies Worker);
+    }
+
+    private static async reserviertVon(tx: IPluginSpeicherTx, pid: string, ich: string): Promise<boolean> {
+        const marke = (await tx.viele([Schluessel.umzug(pid)])).get(Schluessel.umzug(pid)) as Umzugsmarke | undefined;
+        return typeof marke === 'object' && marke.ich === ich;
     }
 
     private static async stuecke(arbeit: Arbeit, pid: string): Promise<ProjektStueckZeile[]> {
@@ -1000,19 +1083,30 @@ export class PluginProjektStore implements IProjektStore {
     }
 
     private static async alleWorker(arbeit: Arbeit, pid: string): Promise<ProjektWorkerZeile[]> {
-        const wids = (await arbeit.hole<readonly string[]>(Schluessel.workerListe(pid))) ?? [];
-        await arbeit.lade(wids.flatMap((wid) => [Schluessel.worker(pid, wid), Schluessel.gesehen(wid)]));
-        const worker = await Promise.all(wids.map((wid) => PluginProjektStore.einWorker(arbeit, pid, wid)));
+        const worker = await PluginProjektStore.ausPool(arbeit, (await arbeit.hole<readonly string[]>(Schluessel.workerListe(pid))) ?? []);
+        return worker.map((w) => ({ pid, ...ohne(w, 'projekte') }));
+    }
+
+    /** Der Worker, wenn er in diesem Projekt arbeitet. */
+    private static async einWorker(arbeit: Arbeit, pid: string, wid: string, hash?: string): Promise<ProjektWorkerZeile | null> {
+        if (!(await arbeit.hole<readonly string[]>(Schluessel.workerListe(pid)))?.includes(wid)) return null;
+        const w = await PluginProjektStore.einer(arbeit, wid, hash);
+        return w && { pid, ...ohne(w, 'projekte') };
+    }
+
+    private static async ausPool(arbeit: Arbeit, wids: readonly string[]): Promise<ProjektPoolWorker[]> {
+        await arbeit.lade(wids.flatMap((wid) => [Schluessel.worker(wid), Schluessel.gesehen(wid)]));
+        const worker = await Promise.all(wids.map((wid) => PluginProjektStore.einer(arbeit, wid)));
         return worker
-            .filter((w): w is ProjektWorkerZeile => w !== null)
+            .filter((w): w is ProjektPoolWorker => w !== null)
             .sort((a, b) => a.angelegtAm - b.angelegtAm || PluginProjektStore.vergleiche(a.wid, b.wid));
     }
 
-    private static async einWorker(arbeit: Arbeit, pid: string, wid: string, hash?: string): Promise<ProjektWorkerZeile | null> {
-        await arbeit.lade([Schluessel.worker(pid, wid), Schluessel.gesehen(wid)]);
-        const w = arbeit.wert<Worker>(Schluessel.worker(pid, wid));
+    private static async einer(arbeit: Arbeit, wid: string, hash?: string): Promise<ProjektPoolWorker | null> {
+        await arbeit.lade([Schluessel.worker(wid), Schluessel.gesehen(wid)]);
+        const w = arbeit.wert<Worker>(Schluessel.worker(wid));
         if (!w || (hash !== undefined && w.schluesselHash !== hash)) return null;
-        return { pid, ...ohne(w, 'schluesselHash'), gesehenAm: arbeit.wert<number>(Schluessel.gesehen(wid)) ?? null };
+        return { ...ohne(w, 'schluesselHash'), gesehenAm: arbeit.wert<number>(Schluessel.gesehen(wid)) ?? null };
     }
 
     private static leser(arbeit: Arbeit, bestand: ProjektBestand, kopf: ProjektKopfZeile): ProjektTxLeser {

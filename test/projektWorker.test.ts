@@ -47,18 +47,23 @@ function aufbau() {
     let gueltig = true;
     let leer: '' | 'nichts' | 'voll' = '';
     let fehler = '';
+    let ohneProjekt = false;
     const worker = new Proxy({} as IPluginProjektWorker, {
         get:
             (_z, methode: string) =>
             async (...args: unknown[]) => {
                 aufrufe.push({ methode, args });
-                const mitSchluessel = ['naechste', 'haelt', 'verlaengern', 'zurueckgeben', 'liefern', 'lesen'].includes(methode);
+                const mitSchluessel = ['naechste', 'haelt', 'projekte', 'verlaengern', 'zurueckgeben', 'liefern', 'lesen'].includes(
+                    methode,
+                );
                 if (mitSchluessel && (!gueltig || args[0] !== SCHLUESSEL))
                     return { ok: false, fehler: 'schluessel_ungueltig', text: 'nein' };
                 if (fehler) return { ok: false, fehler: 'ungueltig', text: fehler };
                 const daten: Record<string, unknown> = {
                     naechste: leer ? null : STUECK,
-                    haelt: leer === 'voll' ? [{ knoten: 7, zweck: 'bauen', bis: STUECK.bis }] : [],
+                    haelt: leer === 'voll' ? [{ projekt: 'abc123def456', knoten: 7, zweck: 'bauen', bis: STUECK.bis }] : [],
+                    projekte: ohneProjekt ? [] : [{ pid: 'abc123def456', titel: 'Board' }],
+                    pool: { worker: [] },
                     liste: { worker: [], ohneWorker: [] },
                     verlaengern: { bis: STUECK.bis },
                     zurueckgeben: { zurueckgegeben: 7 },
@@ -82,6 +87,7 @@ function aufbau() {
         spaeter: (ms: number) => (uhr += ms),
         entferne: () => (gueltig = false),
         fehler: (t: string) => (fehler = t),
+        ohneProjekt: () => (ohneProjekt = true),
         nichtsDa: (haelt: boolean) => (leer = haelt ? 'voll' : 'nichts'),
     };
 }
@@ -220,8 +226,8 @@ test('Worker-MCP: hoechstens 120 Aufrufe je Minute und Schluessel, 1200 je Adres
 test('Worker-Verwaltung: Besitzer-Aufrufe gehen durch, der Schluessel kommt mit fertigen Zeilen je Programm', async () => {
     const a = aufbau();
     const params = { pid: 'abc123def456', wid: 'w1' };
-    const neu = await route(a.routen, 'POST', '/:pid/worker').behandle(anfrage({ nutzerId: 'alice', params, body: { name: 'PC' } }));
-    assert.deepEqual(a.aufrufe.at(-1), { methode: 'eintragen', args: ['alice', params.pid, { name: 'PC' }] });
+    const neu = await route(a.routen, 'POST', '/pool').behandle(anfrage({ nutzerId: 'alice', params, body: { name: 'PC' } }));
+    assert.deepEqual(a.aufrufe.at(-1), { methode: 'eintragen', args: ['alice', { name: 'PC' }] });
     const { schluessel, einrichtung } = neu.json as { schluessel: string; einrichtung: { programm: string; text: string }[] };
     assert.equal(schluessel, SCHLUESSEL);
     const je = Object.fromEntries(einrichtung.map((e) => [e.programm, e.text]));
@@ -232,21 +238,49 @@ test('Worker-Verwaltung: Besitzer-Aufrufe gehen durch, der Schluessel kommt mit 
     assert.equal(JSON.parse(je.OpenCode).mcp['slopdogs-worker'].headers.Authorization, `Bearer ${SCHLUESSEL}`);
     const von = async (origin: string): Promise<string> => {
         const kopf = (name: string) => (name === 'origin' ? origin : undefined);
-        const r = await route(a.routen, 'POST', '/:pid/worker').behandle(anfrage({ nutzerId: 'alice', params, kopf }));
+        const r = await route(a.routen, 'POST', '/pool').behandle(anfrage({ nutzerId: 'alice', params, kopf }));
         return (r.json as { einrichtung: { text: string }[] }).einrichtung[0].text;
     };
     assert.match(await von('http://192.168.0.5:3000'), / http:\/\/192\.168\.0\.5:3000\/api\/projekt\/worker /, 'Adresse der offenen Seite');
     for (const boese of ['null', 'http://x"; rm -rf ~', 'javascript:alert(1)'])
         assert.match(await von(boese), / https:\/\/dogs\.example\/api/, boese);
-    for (const [m, p, methode] of [
-        ['GET', '/:pid/worker', 'liste'],
-        ['PUT', '/:pid/worker/:wid', 'aendern'],
-        ['POST', '/:pid/worker/:wid/schluessel', 'neuerSchluessel'],
-        ['DELETE', '/:pid/worker/:wid', 'entfernen'],
-    ]) {
+    for (const [m, p, methode, ...args] of [
+        ['GET', '/pool', 'pool'],
+        ['PUT', '/pool/:wid', 'aendern', 'w1', null],
+        ['POST', '/pool/:wid/schluessel', 'neuerSchluessel', 'w1'],
+        ['DELETE', '/pool/:wid', 'entfernen', 'w1'],
+        ['GET', '/:pid/worker', 'liste', params.pid],
+        ['PUT', '/:pid/worker/:wid', 'zuordnen', params.pid, 'w1'],
+        ['DELETE', '/:pid/worker/:wid', 'herausnehmen', params.pid, 'w1'],
+    ] as [string, string, string, ...unknown[]][]) {
         assert.equal((await route(a.routen, m, p).behandle(anfrage({ nutzerId: 'alice', params }))).status, 200);
-        assert.equal(a.aufrufe.at(-1)?.methode, methode);
+        assert.deepEqual(a.aufrufe.at(-1), { methode, args: ['alice', ...args] });
     }
+    const pfade = a.routen.filter((r) => r.methode === 'GET').map((r) => r.pfad);
+    assert.ok(pfade.indexOf('/pool') < pfade.indexOf('/:pid'), 'der Pool ist kein Projekt');
+});
+
+test('Worker-MCP in mehreren Projekten: das Projekt steht im Auftrag und geht mit jedem Aufruf an den Dienst', async () => {
+    const a = aufbau();
+    const text = auftragAlsText({ ...STUECK, pid: 'abc123def456' });
+    assert.match(text, /^# K7 \(build\) in project "abc123def456"$/m);
+    assert.match(text, /deliver_work with task 7, project "abc123def456", result/);
+    assert.doesNotMatch(auftragAlsText(STUECK), /abc123def456/);
+    const project = 'abc123def456';
+    const letzter = (): unknown[] => a.aufrufe.at(-1)!.args.slice(1);
+    await rufe(a, 'extend_work', { task: 7, project });
+    assert.deepEqual(letzter(), [7, project]);
+    await rufe(a, 'return_work', { task: 7, project: ` ${project} ` });
+    assert.deepEqual(letzter(), [7, project]);
+    await rufe(a, 'return_work', { task: 7, project: '' });
+    assert.deepEqual(letzter(), [7, undefined], 'leer = nicht gesagt');
+    await rufe(a, 'deliver_work', { task: 7, project, result: 'done', report: 'x' });
+    assert.equal((letzter()[0] as { projekt: string }).projekt, project);
+    await rufe(a, 'read_project', { project });
+    assert.deepEqual(letzter(), [{ ansicht: 'ueberblick', projekt: project }]);
+    a.nichtsDa(false);
+    a.ohneProjekt();
+    assert.match(textVon(await rufe(a, 'fetch_work')), /in no project yet/);
 });
 
 test('Worker: ein aelterer Server ohne worker antwortet 404, nichts stuerzt ab', async () => {
@@ -307,7 +341,7 @@ test('Worker-MCP: mehrere Stuecke, warten und nachsehen gehen mit den richtigen 
     await rufe(a, 'fetch_work', { task: null, wait: 'x' });
     assert.deepEqual(Object.keys(a.aufrufe.filter((x) => x.methode === 'naechste').at(-1)!.args[1] as object), ['signal']);
     await rufe(a, 'extend_work', { task: 7 });
-    assert.deepEqual(a.aufrufe.at(-1), { methode: 'verlaengern', args: [SCHLUESSEL, 7] });
+    assert.deepEqual(a.aufrufe.at(-1), { methode: 'verlaengern', args: [SCHLUESSEL, 7, undefined] });
     const n = a.aufrufe.length;
     for (const w of ['fetch_work', 'extend_work', 'return_work'])
         for (const task of ['K2a', 'x', -1, 1.5]) assert.equal((await rufe(a, w, { task })).b.result.isError, true, `${w} ${task}`);

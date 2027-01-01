@@ -50,19 +50,25 @@ export interface ProjektWorkerProfil {
     readonly gleichzeitig: number;
 }
 
-/** Ein eingetragener Worker, ohne den Hash seines Schluessels. */
-export interface ProjektWorkerZeile extends ProjektWorkerProfil {
+/** Ein Worker aus dem Pool seines Besitzers, ohne den Hash seines Schluessels. */
+export interface ProjektPoolWorker extends ProjektWorkerProfil {
     readonly wid: string;
-    readonly pid: string;
+    /** Der Besitzer. */
     readonly angelegtVon: string;
     /** Letzter Aufruf (ms); null = noch nie verbunden. */
     readonly gesehenAm: number | null;
     readonly angelegtAm: number;
+    /** Die Projekte (pid), in denen er arbeitet. */
+    readonly projekte: readonly string[];
+}
+
+/** Derselbe Worker in einem seiner Projekte. */
+export interface ProjektWorkerZeile extends Omit<ProjektPoolWorker, 'projekte'> {
+    readonly pid: string;
 }
 
 export interface ProjektWorkerNeu extends ProjektWorkerProfil {
     readonly wid: string;
-    readonly pid: string;
     readonly angelegtVon: string;
     readonly schluesselHash: string;
 }
@@ -346,7 +352,7 @@ export interface ProjektTxLeser {
     ereignisseJe(knotenNrs: readonly number[], arten: readonly string[]): Promise<Map<number, ProjektEreignisZeile[]>>;
     /** Die Stuecke der Worker dieses Projekts. */
     stuecke(): Promise<ProjektStueckZeile[]>;
-    /** Der Worker, wie er unter der Kopfsperre steht; null = entfernt, oder `schluesselHash` gilt nicht mehr. */
+    /** Der Worker, wie er unter der Kopfsperre steht; null = nicht (mehr) in diesem Projekt, oder `schluesselHash` gilt nicht mehr. */
     worker(wid: string, schluesselHash?: string): Promise<ProjektWorkerZeile | null>;
     /** Die neuesten Ereignisse dieser Knoten, ohne Langtext, neueste zuerst. */
     ereignisse(knotenNrs: readonly number[], grenze: number): Promise<ProjektEreignisZeile[]>;
@@ -438,26 +444,30 @@ export interface IProjektStore {
         ereignis?: Omit<ProjektEreignisNeu, 'knotenNr'>,
     ): Promise<boolean>;
 
-    // ---- Worker
+    // ---- Worker: sie gehoeren ihrem Besitzer (Pool), ein Projekt verweist auf sie
     workerVon(pid: string): Promise<ProjektWorkerZeile[]>;
+    poolVon(besitzerId: string): Promise<ProjektPoolWorker[]>;
     /** Der Worker zu einem Schluessel-Hash; null = unbekannt, entfernt oder ersetzt. */
-    workerZuSchluessel(schluesselHash: string): Promise<ProjektWorkerZeile | null>;
+    workerZuSchluessel(schluesselHash: string): Promise<ProjektPoolWorker | null>;
     stueckeVon(pid: string): Promise<ProjektStueckZeile[]>;
-    /** Eintragen, gezaehlt unter der Kopfsperre; Ereignis (knotenNr 0) in derselben Transaktion. */
-    workerAnlegen(
-        neu: ProjektWorkerNeu,
-        hoechstens: number,
-        ereignis: Omit<ProjektEreignisNeu, 'knotenNr'>,
-    ): Promise<'angelegt' | 'zu_viele' | 'nicht_gefunden'>;
-    /** Name, Rollen, Einweisung aendern; mit `schluesselHash` gilt der bisherige Schluessel sofort nicht mehr. */
+    workerAnlegen(neu: ProjektWorkerNeu, hoechstens: number): Promise<'angelegt' | 'zu_viele'>;
+    /** Gilt sofort in allen seinen Projekten; mit `schluesselHash` gilt der bisherige Schluessel nicht mehr. null = gibt es nicht. */
     workerAendern(
-        pid: string,
+        besitzerId: string,
         wid: string,
         felder: Partial<ProjektWorkerProfil> & { readonly schluesselHash?: string },
+    ): Promise<ProjektPoolWorker | null>;
+    /** Loeschen: ab dann schreibt er nirgends mehr. Liefert ihn, wie er war; aus den Projekten nimmt ihn `workerHerausnehmen`. */
+    workerEntfernen(besitzerId: string, wid: string): Promise<ProjektPoolWorker | null>;
+    /** In ein Projekt seines Besitzers aufnehmen, gezaehlt unter der Kopfsperre; Ereignis (knotenNr 0) in derselben Transaktion. */
+    workerZuordnen(
+        pid: string,
+        wid: string,
+        hoechstens: number,
         ereignis: Omit<ProjektEreignisNeu, 'knotenNr'>,
-    ): Promise<boolean>;
-    /** Eintrag loeschen; seine Stuecke gibt vorher der Dienst frei. false = es gab ihn nicht. */
-    workerEntfernen(pid: string, wid: string, ereignis: Omit<ProjektEreignisNeu, 'knotenNr'>): Promise<boolean>;
+    ): Promise<'zugeordnet' | 'vorhanden' | 'zu_viele' | 'nicht_gefunden'>;
+    /** Aus einem Projekt nehmen; seine Stuecke gibt danach der Dienst frei. false = er war nicht darin. */
+    workerHerausnehmen(pid: string, wid: string, ereignis: Omit<ProjektEreignisNeu, 'knotenNr'>): Promise<boolean>;
     workerGesehen(wid: string, jetzt: number): Promise<void>;
 
     // ---- Lauscher-Merker
